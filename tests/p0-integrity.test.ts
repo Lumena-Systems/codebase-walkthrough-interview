@@ -1,0 +1,216 @@
+import { afterAll, beforeEach, describe, expect, test } from "vitest";
+import { prisma } from "../src/db";
+import {
+  postInvoice,
+  sendInvoice,
+  updateInvoice,
+} from "../src/controllers/invoiceController";
+import { listOrders, saveOrder } from "../src/controllers/orderController";
+import { applyPayment } from "../src/controllers/paymentController";
+import { annualRevenue } from "../src/controllers/reportController";
+import {
+  captureOutcome,
+  invoiceFinancialSnapshot,
+  orderFinancialSnapshot,
+  resetDatabase,
+} from "./helpers/database";
+
+describe("P0 financial integrity invariants", () => {
+  beforeEach(resetDatabase);
+
+  afterAll(async () => {
+    await prisma.$disconnect();
+  });
+
+  test("FIN-001/FIN-003: adding a posted-order comment cannot change financial state or historical revenue", async () => {
+    const revenueBefore = await annualRevenue({});
+    const invoiceBefore = await invoiceFinancialSnapshot("inv_3");
+    const commentCountBefore = await prisma.orderComment.count({ where: { orderId: "ord_3" } });
+
+    await prisma.rate.update({
+      where: { id: "rate_acme_support" },
+      data: { unitPrice: 1950 },
+    });
+    const orderBeforeComment = await orderFinancialSnapshot("ord_3");
+
+    await saveOrder("ord_3", {
+      comment: { author: "test", body: "Comment isolation regression" },
+    });
+
+    const orderAfterComment = await orderFinancialSnapshot("ord_3");
+    const invoiceAfter = await invoiceFinancialSnapshot("inv_3");
+    const revenueAfter = await annualRevenue({});
+    const commentCountAfter = await prisma.orderComment.count({ where: { orderId: "ord_3" } });
+
+    expect.soft(commentCountAfter).toBe(commentCountBefore + 1);
+    expect.soft(orderAfterComment).toEqual(orderBeforeComment);
+    expect.soft(invoiceAfter).toEqual(invoiceBefore);
+    expect.soft(revenueAfter).toEqual(revenueBefore);
+  });
+
+  test("FIN-002: a posted order rejects core-field mutations without changing financial state", async () => {
+    const orderBefore = await orderFinancialSnapshot("ord_4");
+    const invoiceBefore = await invoiceFinancialSnapshot("inv_4");
+
+    const outcome = await captureOutcome(() =>
+      saveOrder("ord_4", {
+        orderDate: "2026-02-15",
+        notes: "This must not be accepted after posting",
+      })
+    );
+
+    const orderAfter = await orderFinancialSnapshot("ord_4");
+    const invoiceAfter = await invoiceFinancialSnapshot("inv_4");
+
+    expect.soft(outcome.succeeded).toBe(false);
+    expect.soft(orderAfter).toEqual(orderBefore);
+    expect.soft(invoiceAfter).toEqual(invoiceBefore);
+  });
+
+  test("FIN-004: retrying post cannot rewrite a finalized invoice", async () => {
+    const invoiceBefore = await invoiceFinancialSnapshot("inv_4");
+
+    await prisma.rate.update({
+      where: { id: "rate_casc_device" },
+      data: {
+        tiers: [
+          { upTo: 100, unitPrice: 199 },
+          { upTo: null, unitPrice: 300, floor: 1000 },
+        ],
+      },
+    });
+
+    await captureOutcome(() => postInvoice("inv_4"));
+    const invoiceAfter = await invoiceFinancialSnapshot("inv_4");
+
+    expect(invoiceAfter).toEqual(invoiceBefore);
+  });
+
+  test("FIN-005: a posted invoice rejects date changes without rebucketing revenue", async () => {
+    const invoiceBefore = await invoiceFinancialSnapshot("inv_4");
+    const revenueBefore = await annualRevenue({});
+
+    const outcome = await captureOutcome(() =>
+      updateInvoice("inv_4", { issueDate: "2025-12-15" })
+    );
+
+    const invoiceAfter = await invoiceFinancialSnapshot("inv_4");
+    const revenueAfter = await annualRevenue({});
+
+    expect.soft(outcome.succeeded).toBe(false);
+    expect.soft(invoiceAfter).toEqual(invoiceBefore);
+    expect.soft(revenueAfter).toEqual(revenueBefore);
+  });
+
+  test("PRC-001: an order-list response has internally consistent lines and total", async () => {
+    await prisma.rate.update({
+      where: { id: "rate_acme_support" },
+      data: { unitPrice: 1950 },
+    });
+
+    const order = (await listOrders()).find(({ id }) => id === "ord_3");
+    expect(order).toBeDefined();
+
+    const lineTotal = order!.items.reduce((sum, item) => sum + item.amount, 0);
+    expect(order!.total).toBeCloseTo(lineTotal, 8);
+  });
+
+  test("PAY-001: applications cannot exceed a payment's unapplied cash", async () => {
+    const paymentBefore = await prisma.payment.findUniqueOrThrow({
+      where: { id: "pay_4" },
+      include: { applications: { orderBy: { appliedAt: "asc" } } },
+    });
+    const invoiceBefore = await invoiceFinancialSnapshot("inv_5");
+
+    const outcome = await captureOutcome(() =>
+      applyPayment("pay_4", [{ invoiceId: "inv_5", amount: 1501 }])
+    );
+
+    const paymentAfter = await prisma.payment.findUniqueOrThrow({
+      where: { id: "pay_4" },
+      include: { applications: { orderBy: { appliedAt: "asc" } } },
+    });
+    const invoiceAfter = await invoiceFinancialSnapshot("inv_5");
+
+    expect.soft(outcome.succeeded).toBe(false);
+    expect.soft(paymentAfter).toEqual(paymentBefore);
+    expect.soft(invoiceAfter).toEqual(invoiceBefore);
+  });
+
+  test("ORD-001: an order update cannot mutate an item belonging to another order", async () => {
+    const foreignItem = await prisma.orderItem.findFirstOrThrow({
+      where: { orderId: "ord_4" },
+      orderBy: { id: "asc" },
+    });
+    const targetBefore = await orderFinancialSnapshot("ord_7");
+    const foreignBefore = await orderFinancialSnapshot("ord_4");
+
+    const outcome = await captureOutcome(() =>
+      saveOrder("ord_7", {
+        items: [{ id: foreignItem.id, quantity: 999 }],
+      })
+    );
+
+    const targetAfter = await orderFinancialSnapshot("ord_7");
+    const foreignAfter = await orderFinancialSnapshot("ord_4");
+
+    expect.soft(outcome.succeeded).toBe(false);
+    expect.soft(targetAfter).toEqual(targetBefore);
+    expect.soft(foreignAfter).toEqual(foreignBefore);
+  });
+
+  test("TX-001: a draft invoice cannot create a transmission or become sent", async () => {
+    const invoiceBefore = await invoiceFinancialSnapshot("inv_6");
+    const transmissionCountBefore = await prisma.transmission.count({
+      where: { invoiceId: "inv_6" },
+    });
+
+    const outcome = await captureOutcome(() => sendInvoice("inv_6", "EMAIL"));
+
+    const invoiceAfter = await invoiceFinancialSnapshot("inv_6");
+    const transmissionCountAfter = await prisma.transmission.count({
+      where: { invoiceId: "inv_6" },
+    });
+
+    expect.soft(outcome.succeeded).toBe(false);
+    expect.soft(invoiceAfter).toEqual(invoiceBefore);
+    expect.soft(transmissionCountAfter).toBe(transmissionCountBefore);
+  });
+
+  test("TX-002: PDF rendering failure cannot leave successful transmission state", async () => {
+    await prisma.invoice.create({
+      data: {
+        id: "inv_oversized",
+        number: "INV-OVERSIZED",
+        customerId: "cust_acme",
+        orderId: "ord_7",
+        status: "POSTED",
+        issueDate: new Date("2026-08-01"),
+        dueDate: new Date("2026-08-31"),
+        postedAt: new Date("2026-08-01"),
+        total: 900,
+      },
+    });
+    await prisma.invoiceLine.createMany({
+      data: Array.from({ length: 900 }, (_, index) => ({
+        invoiceId: "inv_oversized",
+        description: `Oversized invoice line ${String(index).padStart(4, "0")}`,
+        quantity: 1,
+        unitPrice: 1,
+        amount: 1,
+      })),
+    });
+
+    const outcome = await captureOutcome(() => sendInvoice("inv_oversized", "EMAIL"));
+    const invoiceAfter = await prisma.invoice.findUniqueOrThrow({
+      where: { id: "inv_oversized" },
+    });
+    const transmissionsAfter = await prisma.transmission.findMany({
+      where: { invoiceId: "inv_oversized" },
+    });
+
+    expect.soft(outcome.succeeded).toBe(false);
+    expect.soft(invoiceAfter.status).toBe("POSTED");
+    expect.soft(transmissionsAfter.some(({ status }) => status === "SENT")).toBe(false);
+  });
+});

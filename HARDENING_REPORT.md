@@ -1171,25 +1171,43 @@ The mock can still implement and test:
 
 ## 12. Implemented changes
 
-No application fixes have been recorded yet.
+### Order mutation and comment isolation
 
-As work is completed, each entry should include:
+**Status:** Implemented; automated verification complete, manual after-fix verification pending  
+**Issues:** FIN-002, FIN-003, ORD-001; prevents the demonstrated FIN-001 comment path  
+**Requirements:** ORD-005, ORD-006, ORD-DER-001  
+**Files:** `src/controllers/orderController.ts`, `tests/p0-integrity.test.ts`
 
-- Issue IDs resolved
-- Requirement/invariant IDs
-- Files changed
-- Behavioral explanation
-- Tests added
-- Migration/rollout notes
-- Remaining limitations
+Changes:
+
+- Core-field changes are rejected when an order has a finalized invoice.
+- Comment-only requests use a nonfinancial path that does not reprice order items or synchronize invoice lines.
+- Submitted order-item IDs are validated against the target order before any write.
+- Empty/nonfinancial requests no longer trigger repricing.
+
+Tests:
+
+- FIN-001/FIN-003 comment isolation and revenue stability
+- FIN-002 finalized-order mutation rejection
+- ORD-001 cross-order item mutation rejection
+
+Remaining limitations:
+
+- FIN-001 is not fully resolved because reports still read mutable order items; canonical revenue policy remains OPEN.
+- Multi-write mutable-order changes are still non-transactional under CTL-001.
+- The global API error handler still maps domain rejections to HTTP 500 pending OPEN-API-001.
+- Manual after-fix acceptance remains to be recorded.
 
 ## 13. Verification record
 
 Current baseline:
 
-- Server TypeScript typecheck passes.
-- Client TypeScript typecheck passes.
-- No automated tests exist.
+- Server TypeScript typecheck passes: `npm run typecheck`.
+- Test TypeScript typecheck passes: `npm run test:typecheck`.
+- The isolated Vitest integration harness uses a disposable `prisma/test.db`.
+- Targeted order-integrity regression result: 3 passed.
+- Full fail-first P0 result after this slice: 3 passed, 6 expected failures remain.
+- Client TypeScript typecheck passed before implementation and was not affected by this server-only slice.
 
 Final verification should record:
 

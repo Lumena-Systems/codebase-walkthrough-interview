@@ -176,7 +176,7 @@ async function createInvoice(
   return total;
 }
 
-async function main() {
+export async function seedDatabase() {
   await wipe();
 
   await prisma.customer.createMany({
@@ -419,9 +419,11 @@ async function main() {
   console.log("seeded:", counts);
 }
 
-main()
-  .catch((err) => {
-    console.error(err);
-    process.exit(1);
-  })
-  .finally(() => prisma.$disconnect());
+if (require.main === module) {
+  seedDatabase()
+    .catch((err) => {
+      console.error(err);
+      process.exit(1);
+    })
+    .finally(() => prisma.$disconnect());
+}

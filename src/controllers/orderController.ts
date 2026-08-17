@@ -228,7 +228,46 @@ export async function saveOrder(
     comment?: { author?: string; body: string };
   }
 ): Promise<OrderModel> {
-  const order = await prisma.order.findUniqueOrThrow({ where: { id: orderId } });
+  const order = await prisma.order.findUniqueOrThrow({
+    where: { id: orderId },
+    include: { invoice: { select: { status: true } } },
+  });
+  const hasCoreMutation =
+    input.customerId !== undefined ||
+    input.orderDate !== undefined ||
+    input.notes !== undefined ||
+    input.items !== undefined;
+
+  if (order.invoice && order.invoice.status !== "DRAFT" && hasCoreMutation) {
+    throw new Error("Posted orders cannot be modified");
+  }
+
+  const requestedItemIds = input.items?.map((item) => item.id) ?? [];
+  if (requestedItemIds.length > 0) {
+    const ownedItems = await prisma.orderItem.findMany({
+      where: { orderId, id: { in: requestedItemIds } },
+      select: { id: true },
+    });
+    const ownedItemIds = new Set(ownedItems.map((item) => item.id));
+    if (requestedItemIds.some((id) => !ownedItemIds.has(id))) {
+      throw new Error("Every updated item must belong to the target order");
+    }
+  }
+
+  // Comments are deliberately isolated from financial order mutation. This
+  // path remains available after posting and must not trigger repricing.
+  if (!hasCoreMutation) {
+    if (input.comment?.body) {
+      await prisma.orderComment.create({
+        data: {
+          orderId,
+          author: input.comment.author ?? "billing-ops",
+          body: input.comment.body,
+        },
+      });
+    }
+    return getOrder(orderId);
+  }
 
   const data: { notes?: string; orderDate?: Date; customerId?: string } = {};
   if (input.notes !== undefined) data.notes = input.notes;
