@@ -97,6 +97,9 @@ describe("P0 financial integrity invariants", () => {
     expect.soft(posted.status).toBe("POSTED");
     expect.soft(posted.postedAt).not.toBeNull();
     expect.soft(posted.lines.length).toBeGreaterThan(0);
+    expect
+      .soft(posted.total)
+      .toBeCloseTo(posted.lines.reduce((sum, line) => sum + line.amount, 0), 8);
 
     await postInvoice("inv_6");
     const afterRetry = await invoiceFinancialSnapshot("inv_6");
@@ -118,6 +121,68 @@ describe("P0 financial integrity invariants", () => {
     expect.soft(outcome.succeeded).toBe(false);
     expect.soft(invoiceAfter).toEqual(invoiceBefore);
     expect.soft(revenueAfter).toEqual(revenueBefore);
+  });
+
+  test("DEC-REV-001/DEC-REV-003: mutable drafts are excluded and enter revenue once when posted", async () => {
+    const revenueBefore = await annualRevenue({});
+    const seatLine = await prisma.orderItem.findFirstOrThrow({
+      where: { orderId: "ord_6", productId: "prod_seat" },
+    });
+
+    await saveOrder("ord_6", {
+      items: [{ id: seatLine.id, quantity: 36 }],
+    });
+    const revenueAfterDraftChange = await annualRevenue({});
+
+    expect.soft(revenueAfterDraftChange).toEqual(revenueBefore);
+
+    await postInvoice("inv_6");
+    const postedInvoice = await invoiceFinancialSnapshot("inv_6");
+    const revenueAfterPosting = await annualRevenue({});
+    const before2026 = revenueBefore.find(({ year }) => year === 2026)!;
+    const after2026 = revenueAfterPosting.find(({ year }) => year === 2026)!;
+
+    expect.soft(after2026.invoiceCount).toBe(before2026.invoiceCount + 1);
+    expect.soft(after2026.revenue).toBeCloseTo(before2026.revenue + postedInvoice.total, 8);
+
+    await postInvoice("inv_6");
+    expect(await annualRevenue({})).toEqual(revenueAfterPosting);
+  });
+
+  test("DEC-REV-002: reports use finalized invoice totals rather than mutable order items", async () => {
+    const finalizedInvoices = await prisma.invoice.findMany({
+      where: { postedAt: { not: null } },
+      include: { lines: true },
+    });
+    for (const invoice of finalizedInvoices) {
+      expect
+        .soft(invoice.total)
+        .toBeCloseTo(invoice.lines.reduce((sum, line) => sum + line.amount, 0), 8);
+    }
+
+    const mutableOrderItem = await prisma.orderItem.findFirstOrThrow({
+      where: { orderId: "ord_3" },
+    });
+    await prisma.orderItem.update({
+      where: { id: mutableOrderItem.id },
+      data: { unitPrice: mutableOrderItem.unitPrice + 1000 },
+    });
+
+    const expectedByYear = new Map<number, { invoiceCount: number; revenue: number }>();
+    for (const invoice of finalizedInvoices) {
+      const year = invoice.issueDate.getFullYear();
+      const bucket = expectedByYear.get(year) ?? { invoiceCount: 0, revenue: 0 };
+      bucket.invoiceCount += 1;
+      bucket.revenue += invoice.total;
+      expectedByYear.set(year, bucket);
+    }
+
+    const report = await annualRevenue({});
+    expect(report).toEqual(
+      [...expectedByYear.entries()]
+        .sort(([left], [right]) => left - right)
+        .map(([year, values]) => ({ year, ...values }))
+    );
   });
 
   test("PRC-001: an order-list response has internally consistent lines and total", async () => {

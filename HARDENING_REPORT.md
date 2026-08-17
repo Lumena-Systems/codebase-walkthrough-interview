@@ -86,7 +86,7 @@ An issue is P2 when it primarily affects maintainability, performance, usability
 | ID | Finding | Classification | Primary impact |
 | --- | --- | --- | --- |
 | MONEY-001 | Monetary values use binary floating point and no approved rounding policy | Product gap / risk | Non-deterministic or irreconcilable amounts |
-| RPT-001 | Reports include every invoice status | Product gap | Draft or otherwise ineligible values may be reported |
+| RPT-001 | Revenue eligibility was undefined and reports included drafts | Approved / implemented | Reports now include finalized invoices only |
 | RPT-002 | Report date-boundary and timezone semantics are undefined | Product gap / risk | Invoices may appear in the wrong range or period |
 | CLOSE-001 | No closed-period representation or enforcement exists | Product gap | Backdating remains preventable only by user discipline |
 | PRC-002 | Rate edits do not synchronize stored draft invoices | Product gap / risk | Draft display may be stale relative to current pricing |
@@ -154,7 +154,7 @@ The report does not read immutable accounting facts. It crosses back from an inv
 
 Report results for unchanged prior-period invoice membership must remain stable.
 
-The canonical report amount and eligible invoice statuses remain OPEN-ST-002, OPEN-REV-001, and OPEN-REV-002.
+DEC-REV-001 through DEC-REV-003 establish finalized-invoice eligibility, immutable stored total as the report amount, and immutable `issueDate` as the accounting-period date.
 
 #### Proposed remediation
 
@@ -576,16 +576,16 @@ Then migrate to an exact representation appropriate to those decisions. Integer 
 
 ---
 
-### RPT-001 — Reports include every invoice status
+### RPT-001 — Revenue eligibility was undefined and reports included drafts
 
 **Priority:** P1  
-**Classification:** Product gap  
-**Requirements:** OPEN-REV-001  
+**Classification:** Product gap — resolved and implemented  
+**Requirements:** DEC-REV-001, DEC-REV-002, DEC-REV-003  
 **Evidence:** `src/controllers/reportController.ts:28-38`
 
-The report does not filter status. The README does not establish whether DRAFT, POSTED, SENT, or PAID invoices qualify as revenue.
+Before remediation, the report did not filter finalization state and read mutable order items.
 
-Do not change this behavior until revenue eligibility is approved. Regardless of the decision, eligible reports must read immutable facts.
+Approved behavior now includes invoices with finalization evidence (`postedAt != null`), reads immutable `Invoice.total`, and buckets by immutable `issueDate`. DRAFT invoices are excluded.
 
 ---
 
@@ -1085,7 +1085,7 @@ This sequence is based on customer/financial impact, not estimated duration.
 
 ### Phase 0 — Resolve only blocking product decisions
 
-- Revenue-eligible invoice states and canonical amount
+- [x] Revenue-eligible invoice states and canonical amount (DEC-REV-001 through DEC-REV-003)
 - Money precision and rounding
 - Posted-order display after rate changes
 - Rate-change effect on drafts
@@ -1193,7 +1193,6 @@ Tests:
 
 Remaining limitations:
 
-- FIN-001 is not fully resolved because reports still read mutable order items; canonical revenue policy remains OPEN.
 - Multi-write mutable-order changes are still non-transactional under CTL-001.
 - The global API error handler still maps domain rejections to HTTP 500 pending OPEN-API-001.
 - Manual after-fix acceptance remains to be recorded.
@@ -1226,6 +1225,35 @@ Remaining limitations:
 - PostgreSQL-specific lock behavior still requires production-database concurrency tests.
 - Manual after-fix acceptance remains to be recorded.
 
+### Immutable finalized-invoice revenue
+
+**Status:** Implemented; automated verification complete, manual after-fix verification pending  
+**Issues:** FIN-001, RPT-001  
+**Requirements:** REV-001, REV-DER-001, DEC-REV-001, DEC-REV-002, DEC-REV-003  
+**Files:** `src/controllers/reportController.ts`, `tests/p0-integrity.test.ts`, `PRODUCT_CONTRACT.md`
+
+Changes:
+
+- Revenue reports include finalized invoices based on `postedAt != null` and exclude mutable drafts.
+- Reports read immutable `Invoice.total` rather than mutable source-order items.
+- Revenue remains bucketed by the finalized invoice's immutable `issueDate`.
+- Posting maintains the approved invariant that finalized total equals immutable line sum.
+
+Tests:
+
+- Mutable draft changes do not affect revenue and posting adds the invoice exactly once.
+- Direct mutation of operational order-item pricing cannot alter finalized revenue.
+- Finalized invoice totals reconcile to immutable line sums in seeded and newly posted examples.
+- Comment and date regression scenarios continue to preserve report results.
+
+Remaining limitations:
+
+- Exact decimal representation and rounding remain OPEN-MONEY-001.
+- Accounting timezone and inclusive range-end behavior remain OPEN-CLS-002.
+- Closed-period representation and enforcement remain OPEN-CLS-001.
+- Production reconciliation and alerting for total/line mismatches remain RECON-001.
+- Manual after-fix acceptance remains to be recorded.
+
 ## 13. Verification record
 
 Current baseline:
@@ -1235,7 +1263,8 @@ Current baseline:
 - The isolated Vitest integration harness uses a disposable `prisma/test.db`.
 - Targeted order-integrity regression result: 3 passed.
 - Targeted invoice-integrity regression result: 3 passed.
-- Full fail-first P0 result after this slice: 6 passed, 4 expected failures remain.
+- Targeted revenue regression result: 4 passed.
+- Full fail-first P0 result after this slice: 8 passed, 4 expected failures remain.
 - Client TypeScript typecheck passed before implementation and was not affected by this server-only slice.
 
 Final verification should record:

@@ -1,3 +1,4 @@
+import type { Prisma } from "@prisma/client";
 import { prisma } from "../db";
 
 export interface ReportPeriod {
@@ -24,21 +25,23 @@ export interface AnnualRevenue {
   revenue: number;
 }
 
-// Revenue for an invoice is computed from its order's items at current prices.
+// Revenue is sourced only from immutable finalized invoice facts. Delivery and
+// payment may change later, so postedAt is the current finalization evidence.
 async function invoiceRevenues(period: ReportPeriod) {
   const issueDate: { gte?: Date; lte?: Date } = {};
   if (period.from) issueDate.gte = new Date(period.from);
   if (period.to) issueDate.lte = new Date(period.to);
+  const where: Prisma.InvoiceWhereInput = {
+    postedAt: { not: null },
+    ...(period.from || period.to ? { issueDate } : {}),
+  };
   const invoices = await prisma.invoice.findMany({
-    where: period.from || period.to ? { issueDate } : undefined,
-    include: {
-      customer: true,
-      order: { include: { items: true } },
-    },
+    where,
+    include: { customer: true },
   });
   return invoices.map((invoice) => ({
     invoice,
-    revenue: invoice.order.items.reduce((sum, item) => sum + item.unitPrice * item.quantity, 0),
+    revenue: invoice.total,
   }));
 }
 

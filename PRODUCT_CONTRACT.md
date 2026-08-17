@@ -201,7 +201,15 @@ Meridian reports revenue by quarter, customer, and year over date ranges.
 
 Source: `README.md:57`.
 
-Which invoice states qualify as revenue, and whether revenue is defined by invoice total or another accounting measure, are OPEN. See OPEN-REV-001 and OPEN-REV-002.
+Approved revenue policy:
+
+- Revenue eligibility begins when an invoice is finalized by posting; currently this is evidenced by non-null `postedAt`.
+- A finalized invoice remains eligible through later delivery and payment states.
+- DRAFT invoices are excluded.
+- Reports use the immutable stored invoice total, which MUST equal the sum of immutable invoice-line amounts.
+- The immutable invoice `issueDate` determines the accounting period.
+
+See DEC-REV-001 through DEC-REV-003.
 
 ## 4. Explicit requirements register
 
@@ -420,7 +428,7 @@ Premise:
 
 - REV-001: prior-period revenue cannot change when no invoice is added.
 
-This does not decide which invoice state qualifies as revenue or whether the authoritative amount is `Invoice.total` or the sum of invoice lines. Those remain OPEN.
+DEC-REV-001 through DEC-REV-003 establish that finalized invoices contribute their immutable stored total to the period identified by immutable `issueDate`. Invoice total and immutable line sum are subject to an enforced equality invariant.
 
 ### 5.4 Posting retry safety
 
@@ -673,17 +681,23 @@ Source: `prisma/schema.prisma`.
 - For a posted invoice, the README explicitly establishes immutability but does not explicitly name `Invoice.total` or `InvoiceLine` as the canonical amount.
 - For revenue, the README establishes stability but does not explicitly identify the canonical amount or eligible invoice statuses.
 
-### 9.3 Required unresolved decisions
+### 9.3 Approved source-of-truth decisions
 
-- **OPEN-ST-001:** Is a posted invoice's canonical amount its stored total, the sum of immutable lines, or both under an enforced equality invariant?
-- **OPEN-ST-002:** What canonical record feeds revenue reports?
+- **DEC-REV-001:** An invoice is revenue-eligible when finalized, currently evidenced by `postedAt != null`; later delivery and payment states do not change eligibility.
+- **DEC-REV-002:** The finalized invoice snapshot contains immutable lines and an immutable stored total under the invariant `Invoice.total = sum(InvoiceLine.amount)`. Revenue reports read `Invoice.total`.
+- **DEC-REV-003:** The finalized invoice's immutable `issueDate` determines its accounting period.
+
+These decisions resolve OPEN-ST-001 and OPEN-ST-002.
+
+### 9.4 Required unresolved decisions
+
 - **OPEN-ST-003:** What canonical record feeds a posted order display after its customer rate changes?
 - **OPEN-ST-004:** Is `amountPaid` authoritative, derived from applications, or a transactionally maintained cache?
 - **OPEN-ST-005:** Should invoice finalization, delivery, and payment be represented as independent state dimensions rather than one status string?
 
-## 10. Current observed behavior and deviations
+## 10. Baseline observed behavior, deviations, and remediation status
 
-This section describes the implementation. It is not a statement of intended product behavior.
+This section preserves the implementation baseline used to identify each deviation. It is not a statement of intended product behavior. Entries explicitly marked RESOLVED describe pre-fix behavior retained for traceability.
 
 ### 10.1 Live order reads
 
@@ -712,6 +726,8 @@ Evidence: `src/controllers/orderController.ts:221-336`.
 
 Classification: Confirmed violation of ORD-005.
 
+Remediation status: **RESOLVED** — finalized-order core mutations are now rejected before any write.
+
 ### 10.3 Comments trigger repricing
 
 **OBS-ORD-003 — OBSERVED**
@@ -724,6 +740,8 @@ Evidence:
 - Unconditional rerating: `src/controllers/orderController.ts:289-335`
 
 Classification: Confirmed violation of ORD-DER-001 when the associated invoice has posted.
+
+Remediation status: **RESOLVED** — comment-only requests now use a nonfinancial path.
 
 ### 10.4 Draft synchronization is destructive and non-atomic
 
@@ -749,6 +767,8 @@ Evidence: `src/controllers/invoiceController.ts:202-266`.
 
 Classification: Confirmed violation of INV-005 and INV-DER-002 after the first successful post.
 
+Remediation status: **RESOLVED** — DEC-INV-001 makes repeat posting idempotent, and initial posting is transactional.
+
 ### 10.6 Posted invoice dates remain editable
 
 **OBS-INV-003 — OBSERVED**
@@ -758,6 +778,8 @@ Classification: Confirmed violation of INV-005 and INV-DER-002 after the first s
 Evidence: `src/controllers/invoiceController.ts:117-129`.
 
 Classification: Confirmed violation of INV-DER-001 for posted invoices.
+
+Remediation status: **RESOLVED** — date writes are restricted to invoices that remain DRAFT.
 
 ### 10.7 Revenue reads mutable order items
 
@@ -769,6 +791,8 @@ Evidence: `src/controllers/reportController.ts:27-42`.
 
 Classification: Confirmed violation of REV-DER-001 because order-item prices are mutable.
 
+Remediation status: **RESOLVED** — reports now read immutable finalized `Invoice.total`.
+
 ### 10.8 Reports include every invoice status
 
 **OBS-REV-002 — OBSERVED**
@@ -778,6 +802,8 @@ The report query does not filter invoice status.
 Evidence: `src/controllers/reportController.ts:28-38`.
 
 Classification: Requirements gap. The README does not define which invoice statuses qualify as revenue.
+
+Remediation status: **RESOLVED** — DEC-REV-001 excludes drafts and uses `postedAt != null` as current finalization evidence.
 
 ### 10.9 Sending is not restricted to posted invoices
 
@@ -1029,21 +1055,27 @@ Questions:
 
 Status: OPEN.
 
-### OPEN-REV-001 — Revenue-eligible invoice states
+### DEC-REV-001 — Revenue eligibility
 
-Question:
+An invoice contributes to revenue after posting finalizes it. In the current model, `postedAt != null` is the finalization evidence; this is intentionally stronger than checking the combined status string. DRAFT invoices do not contribute. Later delivery and payment states do not remove eligibility.
 
-Do DRAFT, POSTED, SENT, and PAID invoices contribute to revenue, and from what transition date?
+Rationale: drafts are mutable and therefore cannot satisfy stable prior-period reporting. Delivery and payment occur after finalization and are not established revenue-recognition events by the README.
 
-Status: OPEN.
+Status: APPROVED. Resolves OPEN-REV-001.
 
-### OPEN-REV-002 — Revenue amount
+### DEC-REV-002 — Revenue amount
 
-Question:
+The authoritative finalized invoice snapshot contains immutable invoice lines and an immutable stored total. `Invoice.total` MUST equal the sum of `InvoiceLine.amount` under the approved money and rounding policy. Revenue reports read `Invoice.total`; any mismatch is an integrity incident requiring reconciliation rather than silent source selection.
 
-Is revenue defined by immutable invoice total, immutable invoice lines, another recognized amount, or an accounting event not currently modeled?
+Status: APPROVED. Resolves OPEN-REV-002, OPEN-ST-001, and OPEN-ST-002.
 
-Status: OPEN.
+### DEC-REV-003 — Revenue period
+
+Posting is the finalization event, while the immutable invoice `issueDate` determines the accounting period in which the finalized total is reported.
+
+Rationale: the README describes supporting monthly close by preventing invoices from being dated into a closed month and describes customers moving invoice dates into future months after close.
+
+Status: APPROVED. Partially resolves OPEN-CLS-002.
 
 ### OPEN-CLS-001 — Closed-period representation
 
@@ -1061,7 +1093,8 @@ Questions:
 
 - Which timezone defines month boundaries?
 - Is the report `to` date inclusive through the end of that date?
-- Which date controls the accounting period?
+
+DEC-REV-003 establishes that `issueDate` controls the accounting period. Timezone and range-boundary semantics remain OPEN.
 
 Status: OPEN.
 
@@ -1551,6 +1584,9 @@ This document remains a DRAFT reconstructed from the README and source code.
 Approved decisions:
 
 - **DEC-INV-001:** Repeating a posting request for an already finalized invoice returns the existing unchanged invoice.
+- **DEC-REV-001:** Finalized invoices are revenue-eligible; DRAFT invoices are excluded.
+- **DEC-REV-002:** Revenue reports read immutable `Invoice.total`, which must equal immutable invoice-line sum.
+- **DEC-REV-003:** Immutable invoice `issueDate` determines the revenue period.
 
 All other OPEN and PROPOSED items remain unapproved.
 
