@@ -433,7 +433,11 @@ Premises:
 - INV-004: posting finalizes an invoice.
 - INV-005: posted invoices cannot be changed.
 
-Whether a repeat request returns the existing result or returns a conflict is OPEN. Either behavior may satisfy this invariant.
+**DEC-INV-001 — APPROVED**
+
+Repeating a posting request for an already finalized invoice returns the existing unchanged invoice. The operation is idempotent at the invoice boundary: it performs no repricing, line replacement, timestamp update, or other financial write.
+
+Rationale: clients may retry after network uncertainty. Returning the finalized result provides safe retry behavior without weakening posted immutability.
 
 ### 5.5 Draft synchronization completeness
 
@@ -1542,9 +1546,13 @@ A change is complete only when:
 
 ## 20. Approval record
 
-This document is currently a DRAFT reconstructed from the README and source code.
+This document remains a DRAFT reconstructed from the README and source code.
 
-No OPEN or PROPOSED item is approved.
+Approved decisions:
+
+- **DEC-INV-001:** Repeating a posting request for an already finalized invoice returns the existing unchanged invoice.
+
+All other OPEN and PROPOSED items remain unapproved.
 
 Before implementation, the two participants in this take-home should:
 

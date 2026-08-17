@@ -1198,6 +1198,34 @@ Remaining limitations:
 - The global API error handler still maps domain rejections to HTTP 500 pending OPEN-API-001.
 - Manual after-fix acceptance remains to be recorded.
 
+### One-way invoice posting and finalized-date lock
+
+**Status:** Implemented; automated verification complete, manual after-fix verification pending  
+**Issues:** FIN-004, FIN-005, CTL-001 posting subset  
+**Requirements:** INV-004, INV-005, INV-DER-001, INV-DER-002, REV-001, DEC-INV-001  
+**Files:** `src/controllers/invoiceController.ts`, `tests/p0-integrity.test.ts`, `PRODUCT_CONTRACT.md`
+
+Changes:
+
+- Already-finalized posting requests return the existing unchanged invoice under approved decision DEC-INV-001.
+- Initial posting conditionally claims the DRAFT state and replaces lines, total, status, and `postedAt` in one database transaction.
+- Concurrent posting attempts cannot perform a second line replacement after the state transition is claimed.
+- Issue and due dates can be updated only while the invoice remains DRAFT.
+- Date updates use a status-qualified write so a concurrent finalization cannot be overwritten.
+
+Tests:
+
+- FIN-004 reposting after a rate change preserves the complete finalized snapshot.
+- INV-004/INV-DER-002 draft posting succeeds once and immediate retry is idempotent.
+- FIN-005 finalized date changes are rejected without report rebucketing.
+
+Remaining limitations:
+
+- Posting still uses duplicated floating-point pricing pending the pricing and money-policy decisions.
+- HTTP error mapping for prohibited date updates remains OPEN-API-001.
+- PostgreSQL-specific lock behavior still requires production-database concurrency tests.
+- Manual after-fix acceptance remains to be recorded.
+
 ## 13. Verification record
 
 Current baseline:
@@ -1206,7 +1234,8 @@ Current baseline:
 - Test TypeScript typecheck passes: `npm run test:typecheck`.
 - The isolated Vitest integration harness uses a disposable `prisma/test.db`.
 - Targeted order-integrity regression result: 3 passed.
-- Full fail-first P0 result after this slice: 3 passed, 6 expected failures remain.
+- Targeted invoice-integrity regression result: 3 passed.
+- Full fail-first P0 result after this slice: 6 passed, 4 expected failures remain.
 - Client TypeScript typecheck passed before implementation and was not affected by this server-only slice.
 
 Final verification should record:

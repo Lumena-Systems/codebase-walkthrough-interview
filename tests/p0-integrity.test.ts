@@ -80,10 +80,28 @@ describe("P0 financial integrity invariants", () => {
       },
     });
 
-    await captureOutcome(() => postInvoice("inv_4"));
+    const outcome = await captureOutcome(() => postInvoice("inv_4"));
     const invoiceAfter = await invoiceFinancialSnapshot("inv_4");
 
+    expect.soft(outcome.succeeded).toBe(true);
     expect(invoiceAfter).toEqual(invoiceBefore);
+  });
+
+  test("INV-004/INV-DER-002: posting a draft finalizes once and retry is idempotent", async () => {
+    const draftBefore = await invoiceFinancialSnapshot("inv_6");
+    expect(draftBefore.status).toBe("DRAFT");
+
+    await postInvoice("inv_6");
+    const posted = await invoiceFinancialSnapshot("inv_6");
+
+    expect.soft(posted.status).toBe("POSTED");
+    expect.soft(posted.postedAt).not.toBeNull();
+    expect.soft(posted.lines.length).toBeGreaterThan(0);
+
+    await postInvoice("inv_6");
+    const afterRetry = await invoiceFinancialSnapshot("inv_6");
+
+    expect(afterRetry).toEqual(posted);
   });
 
   test("FIN-005: a posted invoice rejects date changes without rebucketing revenue", async () => {

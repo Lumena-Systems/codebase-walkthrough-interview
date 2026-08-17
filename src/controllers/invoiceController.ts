@@ -119,13 +119,24 @@ export async function updateInvoice(
   invoiceId: string,
   input: { issueDate?: string; dueDate?: string }
 ): Promise<InvoiceModel> {
-  await prisma.invoice.update({
+  const invoice = await prisma.invoice.findUniqueOrThrow({
     where: { id: invoiceId },
+    select: { status: true },
+  });
+  if (invoice.status !== "DRAFT") {
+    throw new Error("Finalized invoice dates cannot be modified");
+  }
+
+  const updated = await prisma.invoice.updateMany({
+    where: { id: invoiceId, status: "DRAFT" },
     data: {
       issueDate: input.issueDate !== undefined ? new Date(input.issueDate) : undefined,
       dueDate: input.dueDate !== undefined ? new Date(input.dueDate) : undefined,
     },
   });
+  if (updated.count !== 1) {
+    throw new Error("Invoice was finalized while dates were being updated");
+  }
   return getInvoice(invoiceId);
 }
 
@@ -201,68 +212,87 @@ export async function syncDraftInvoice(orderId: string): Promise<void> {
 // invoice is stamped POSTED.
 export async function postInvoice(invoiceId: string): Promise<InvoiceModel> {
   const invoice = await prisma.invoice.findUniqueOrThrow({ where: { id: invoiceId } });
+  if (invoice.status !== "DRAFT") {
+    return getInvoice(invoiceId);
+  }
 
-  const order = await prisma.order.findUniqueOrThrow({
-    where: { id: invoice.orderId },
-    include: { customer: true, items: { include: { product: true, rate: true } } },
-  });
-  const combos = await prisma.comboDiscount.findMany({
-    where: { OR: [{ customerId: order.customerId }, { customerId: null }] },
-    include: { products: true },
-  });
-  const idsInOrder = order.items.map((item) => item.productId);
-  const finalLines = order.items.map((item) => {
-    let unitPrice = item.rate.unitPrice;
-    const tiers =
-      (item.rate.tiers as unknown as
-        | { upTo: number | null; unitPrice: number; floor?: number | null; ceiling?: number | null }[]
-        | null) ?? [];
-    if (tiers.length > 0 && item.quantity > 0) {
-      let total = 0;
-      let lower = 0;
-      for (const interval of [...tiers].sort(
-        (a, b) => (a.upTo ?? Infinity) - (b.upTo ?? Infinity)
-      )) {
-        const upper = interval.upTo ?? Infinity;
-        const units = Math.min(item.quantity, upper) - lower;
-        if (units > 0) {
-          let charge = units * interval.unitPrice;
-          if (interval.floor != null && charge < interval.floor) charge = interval.floor;
-          if (interval.ceiling != null && charge > interval.ceiling) charge = interval.ceiling;
-          total += charge;
+  await prisma.$transaction(async (tx) => {
+    // Claim the one-way transition before calculating or replacing lines. On
+    // Postgres this conditional update serializes concurrent posting attempts;
+    // a failed transaction rolls the claim back with every dependent write.
+    const claimed = await tx.invoice.updateMany({
+      where: { id: invoiceId, status: "DRAFT" },
+      data: { status: "POSTED", postedAt: new Date() },
+    });
+    if (claimed.count === 0) return;
+
+    const order = await tx.order.findUniqueOrThrow({
+      where: { id: invoice.orderId },
+      include: { customer: true, items: { include: { product: true, rate: true } } },
+    });
+    const combos = await tx.comboDiscount.findMany({
+      where: { OR: [{ customerId: order.customerId }, { customerId: null }] },
+      include: { products: true },
+    });
+    const idsInOrder = order.items.map((item) => item.productId);
+    const finalLines = order.items.map((item) => {
+      let unitPrice = item.rate.unitPrice;
+      const tiers =
+        (item.rate.tiers as unknown as
+          | {
+              upTo: number | null;
+              unitPrice: number;
+              floor?: number | null;
+              ceiling?: number | null;
+            }[]
+          | null) ?? [];
+      if (tiers.length > 0 && item.quantity > 0) {
+        let total = 0;
+        let lower = 0;
+        for (const interval of [...tiers].sort(
+          (a, b) => (a.upTo ?? Infinity) - (b.upTo ?? Infinity)
+        )) {
+          const upper = interval.upTo ?? Infinity;
+          const units = Math.min(item.quantity, upper) - lower;
+          if (units > 0) {
+            let charge = units * interval.unitPrice;
+            if (interval.floor != null && charge < interval.floor) charge = interval.floor;
+            if (interval.ceiling != null && charge > interval.ceiling)
+              charge = interval.ceiling;
+            total += charge;
+          }
+          lower = upper;
+          if (upper >= item.quantity) break;
         }
-        lower = upper;
-        if (upper >= item.quantity) break;
+        unitPrice = total / item.quantity;
       }
-      unitPrice = total / item.quantity;
-    }
-    for (const combo of combos) {
-      const comboProductIds = combo.products.map((p) => p.id);
-      if (
-        comboProductIds.every((pid) => idsInOrder.includes(pid)) &&
-        comboProductIds.includes(item.productId)
-      ) {
-        unitPrice = unitPrice * (1 - combo.percentOff / 100);
+      for (const combo of combos) {
+        const comboProductIds = combo.products.map((p) => p.id);
+        if (
+          comboProductIds.every((pid) => idsInOrder.includes(pid)) &&
+          comboProductIds.includes(item.productId)
+        ) {
+          unitPrice = unitPrice * (1 - combo.percentOff / 100);
+        }
       }
-    }
-    return {
-      description: `${item.product.name} @ ${item.product.unit}`,
-      quantity: item.quantity,
-      unitPrice,
-      amount: unitPrice * item.quantity,
-    };
+      return {
+        description: `${item.product.name} @ ${item.product.unit}`,
+        quantity: item.quantity,
+        unitPrice,
+        amount: unitPrice * item.quantity,
+      };
+    });
+
+    await tx.invoiceLine.deleteMany({ where: { invoiceId } });
+    await tx.invoice.update({
+      where: { id: invoiceId },
+      data: {
+        total: finalLines.reduce((sum, line) => sum + line.amount, 0),
+        lines: { create: finalLines },
+      },
+    });
   });
 
-  await prisma.invoiceLine.deleteMany({ where: { invoiceId } });
-  await prisma.invoice.update({
-    where: { id: invoiceId },
-    data: {
-      status: "POSTED",
-      postedAt: new Date(),
-      total: finalLines.reduce((sum, line) => sum + line.amount, 0),
-      lines: { create: finalLines },
-    },
-  });
   return getInvoice(invoiceId);
 }
 
