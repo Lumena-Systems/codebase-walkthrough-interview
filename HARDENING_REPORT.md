@@ -71,7 +71,7 @@ An issue is P2 when it primarily affects maintainability, performance, usability
 - **BLOCKED** — a product decision or production-only dependency is required
 - **NOT STARTED** — identified and prioritized, but not yet implemented
 
-Current verification: 20 automated P0 tests passing, 1 known fail-first regression, and manual after-fix acceptance pending.
+Current verification: 23 automated P0 tests passing, no active fail-first regressions, and manual after-fix acceptance pending.
 
 ### P0 summary
 
@@ -82,7 +82,7 @@ Current verification: 20 automated P0 tests passing, 1 known fail-first regressi
 | FIN-003 | DONE | Adding a permitted comment rerates a posted order | Confirmed violation | Harmless user action changes historical revenue |
 | FIN-004 | DONE | Posted invoices can be posted repeatedly and rewritten | Confirmed violation | Final customer document is not immutable |
 | FIN-005 | DONE | Posted invoice dates remain editable | Confirmed violation | Revenue can move between accounting periods |
-| PRC-001 | TEST READY | Pricing has multiple implementations and conflicting sources | Integrity risk | Order table/detail/invoice mismatches |
+| PRC-001 | PARTIAL | Pricing has multiple implementations and conflicting sources | Integrity risk | Customer-visible mismatches fixed; remaining duplicate write paths documented |
 | PAY-001 | DONE | Payment applications can exceed received cash | Confirmed violation | System creates money that was never received |
 | PAY-002 | PARTIAL | Payment application is non-atomic and concurrency-unsafe | Integrity risk | Mock transaction/concurrency checks pass; Postgres verification remains |
 | ORD-001 | DONE | Order item IDs are not scoped to the order being updated | Integrity risk | One order request can mutate another order's item |
@@ -99,9 +99,9 @@ Current verification: 20 automated P0 tests passing, 1 known fail-first regressi
 | RPT-001 | DONE | Revenue eligibility was undefined and reports included drafts | Product gap | Reports now include finalized invoices only |
 | RPT-002 | BLOCKED | Report date-boundary and timezone semantics are undefined | Product gap / risk | Invoices may appear in the wrong range or period |
 | CLOSE-001 | BLOCKED | No closed-period representation or enforcement exists | Product gap | Backdating remains preventable only by user discipline |
-| PRC-002 | BLOCKED | Rate edits do not synchronize stored draft invoices | Product gap / risk | Draft display may be stale relative to current pricing |
+| PRC-002 | DONE | Rate edits do not synchronize stored draft invoices | Product gap / risk | Mutable orders and drafts now synchronize atomically |
 | PRC-003 | BLOCKED | Rate/tier/combo inputs are not validated | Integrity risk | Negative, malformed, or excessive pricing rules |
-| PRC-004 | TEST READY | Order-list response mixes a live total with stale stored line amounts | Integrity risk | API response can disagree with itself |
+| PRC-004 | DONE | Order-list response mixes a live total with stale stored line amounts | Integrity risk | List and detail lines/totals now share one pricing result |
 | RATE-001 | BLOCKED | Rates are mutable singletons rather than versioned agreements | Architecture gap | Cannot reconstruct why a historical price was used |
 | PAY-003 | PARTIAL | Invoice `amountPaid` duplicates application totals without reconciliation | Integrity risk | Command-level invariant enforced; background reconciliation remains |
 | PAY-004 | DONE | Customer ownership, invoice balance, and invoice eligibility are unchecked | Product gap / risk | Cross-customer or invalid applications |
@@ -1129,11 +1129,13 @@ This sequence is based on customer/financial impact, not estimated duration.
 
 ### Phase 4 — Centralize pricing
 
-- One deterministic pricing module
-- Validated tier/combo inputs
-- Consistent order and draft behavior
-- Exact arithmetic after approved money policy
-- Rate-version roadmap
+- [x] Shared deterministic pricing module for mutable reads, posting, and rate synchronization
+- [x] Consistent mutable order and draft behavior
+- [x] Frozen finalized-order display matching invoice facts
+- [ ] Migrate remaining create/save/draft-generation/seed calculation copies
+- [ ] Validated tier/combo inputs
+- [ ] Exact arithmetic after approved money policy
+- [ ] Rate-version roadmap
 
 ### Phase 5 — Make transmission truthful
 
@@ -1337,6 +1339,36 @@ Remaining limitations:
 - Document persistence/checksum, retry, polling/webhooks, alerting, and operator recovery remain TX-003/TX-005.
 - Manual after-fix acceptance remains to be recorded.
 
+### Lifecycle-aware order pricing consistency
+
+**Status:** Customer-visible integrity behavior implemented and automated; broader pricing centralization remains partial  
+**Issues:** PRC-001, PRC-002, PRC-004  
+**Requirements:** ORD-002, ORD-003, ORD-005, INV-003, INV-005, DEC-ORD-001, DEC-PRC-001  
+**Files:** `src/services/pricing.ts`, `src/controllers/orderController.ts`, `src/controllers/invoiceController.ts`, `src/controllers/rateController.ts`, `tests/p0-integrity.test.ts`, `PRODUCT_CONTRACT.md`
+
+Changes:
+
+- Mutable order list and detail responses use one shared line-pricing result.
+- Each mutable response total equals the sum of the returned line amounts.
+- Finalized order list/detail views use frozen stored prices instead of current hypothetical rates.
+- Posting freezes order-item prices from the same calculation used for final invoice lines.
+- Rate updates atomically synchronize affected mutable order items and DRAFT invoice lines/totals.
+- Finalized orders and invoices are excluded from rate-update fanout.
+
+Tests:
+
+- Mutable list total, list lines, and detail lines agree after a rate edit.
+- Finalized order list/detail prices remain equal to invoice facts after a later rate edit.
+- Rate edits update existing mutable order and draft invoice totals together.
+
+Remaining limitations:
+
+- Create order, save/rerate, initial draft generation/synchronization, and seed generation still contain calculation copies.
+- Multiple-combo stacking, duplicate product lines, malformed tiers, and missing-rate policy remain OPEN.
+- Exact decimal representation and rounding remain OPEN-MONEY-001.
+- Eager rate-update fanout may need version-aware invalidation at larger per-rate order counts.
+- Manual after-fix acceptance remains to be recorded.
+
 ## 13. Verification record
 
 Current baseline:
@@ -1349,7 +1381,8 @@ Current baseline:
 - Targeted revenue regression result: 4 passed.
 - Targeted payment-integrity regression result: 8 passed.
 - Targeted transmission-integrity regression result: 4 passed.
-- Full fail-first P0 result after this slice: 20 passed, 1 expected failure remains.
+- Targeted pricing-integrity regression result: 3 passed.
+- Full P0 integration result after this slice: 23 passed, 0 failed.
 - Client TypeScript typecheck passed before implementation and was not affected by this server-only slice.
 
 Final verification should record:

@@ -1,12 +1,14 @@
 import { afterAll, beforeEach, describe, expect, test } from "vitest";
 import { prisma } from "../src/db";
 import {
+  getInvoice,
   postInvoice,
   sendInvoice,
   updateInvoice,
 } from "../src/controllers/invoiceController";
-import { listOrders, saveOrder } from "../src/controllers/orderController";
+import { getOrder, listOrders, saveOrder } from "../src/controllers/orderController";
 import { applyPayment } from "../src/controllers/paymentController";
+import { updateRate } from "../src/controllers/rateController";
 import { annualRevenue } from "../src/controllers/reportController";
 import {
   captureOutcome,
@@ -193,10 +195,66 @@ describe("P0 financial integrity invariants", () => {
     });
 
     const order = (await listOrders()).find(({ id }) => id === "ord_3");
+    const detail = await getOrder("ord_3");
     expect(order).toBeDefined();
 
     const lineTotal = order!.items.reduce((sum, item) => sum + item.amount, 0);
-    expect(order!.total).toBeCloseTo(lineTotal, 8);
+    expect.soft(order!.total).toBeCloseTo(lineTotal, 8);
+    expect.soft(order!.total).toBeCloseTo(detail.total, 8);
+    expect
+      .soft(
+        order!.items.map(({ productId, quantity, unitPrice, amount }) => ({
+          productId,
+          quantity,
+          unitPrice,
+          amount,
+        }))
+      )
+      .toEqual(
+        detail.items.map(({ productId, quantity, unitPrice, amount }) => ({
+          productId,
+          quantity,
+          unitPrice,
+          amount,
+        }))
+      );
+  });
+
+  test("DEC-ORD-001: finalized order list/detail remain frozen to the invoice after rate changes", async () => {
+    const invoice = await getInvoice("inv_3");
+
+    await updateRate("rate_acme_support", { unitPrice: 1950 });
+
+    const listOrder = (await listOrders()).find(({ id }) => id === "ord_3")!;
+    const detailOrder = await getOrder("ord_3");
+    const invoiceLinesByProduct = new Map(
+      invoice.lines.map((line) => [line.description.split(" @ ")[0], line])
+    );
+
+    expect.soft(listOrder.total).toBeCloseTo(invoice.total, 8);
+    expect.soft(detailOrder.total).toBeCloseTo(invoice.total, 8);
+    for (const item of detailOrder.items) {
+      const invoiceLine = invoiceLinesByProduct.get(item.productName!);
+      expect.soft(invoiceLine).toBeDefined();
+      expect.soft(item.unitPrice).toBeCloseTo(invoiceLine!.unitPrice, 8);
+      expect.soft(item.amount).toBeCloseTo(invoiceLine!.amount, 8);
+    }
+  });
+
+  test("DEC-PRC-001: rate edits synchronize existing mutable orders and draft invoices", async () => {
+    const orderBefore = await getOrder("ord_6");
+    const invoiceBefore = await getInvoice("inv_6");
+
+    await updateRate("rate_casc_support", { unitPrice: 1200 });
+
+    const listOrder = (await listOrders()).find(({ id }) => id === "ord_6")!;
+    const detailOrder = await getOrder("ord_6");
+    const draftInvoice = await getInvoice("inv_6");
+
+    expect.soft(detailOrder.total).not.toBe(orderBefore.total);
+    expect.soft(draftInvoice.total).not.toBe(invoiceBefore.total);
+    expect.soft(listOrder.total).toBeCloseTo(detailOrder.total, 8);
+    expect.soft(draftInvoice.total).toBeCloseTo(detailOrder.total, 8);
   });
 
   test("PAY-001: applications cannot exceed a payment's unapplied cash", async () => {

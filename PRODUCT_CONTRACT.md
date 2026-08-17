@@ -650,10 +650,10 @@ The following remain OPEN:
 - Required behavior when intervals overlap, contain gaps, or omit an unbounded final interval
 - Required behavior for zero or negative quantities
 - Currency, precision, and rounding rules
-- Whether rate changes immediately affect existing open orders
-- Whether rate changes alone, without an order mutation, propagate to draft invoices
 - Whether a missing customer rate is automatically created from list price or causes the operation to be rejected
 - Whether `Rate.effectiveDate` is informational or controls price selection
+
+DEC-PRC-001 establishes that rate changes immediately affect existing mutable orders and draft invoices. DEC-ORD-001 establishes frozen finalized-order display.
 
 The current implementation must not be treated as resolving these questions.
 
@@ -686,12 +686,12 @@ Source: `prisma/schema.prisma`.
 - **DEC-REV-001:** An invoice is revenue-eligible when finalized, currently evidenced by `postedAt != null`; later delivery and payment states do not change eligibility.
 - **DEC-REV-002:** The finalized invoice snapshot contains immutable lines and an immutable stored total under the invariant `Invoice.total = sum(InvoiceLine.amount)`. Revenue reports read `Invoice.total`.
 - **DEC-REV-003:** The finalized invoice's immutable `issueDate` determines its accounting period.
+- **DEC-ORD-001:** Mutable order views use current rates; finalized order views use frozen order-item prices matching the finalized invoice.
 
-These decisions resolve OPEN-ST-001 and OPEN-ST-002.
+These decisions resolve OPEN-ST-001, OPEN-ST-002, and OPEN-ST-003.
 
 ### 9.4 Required unresolved decisions
 
-- **OPEN-ST-003:** What canonical record feeds a posted order display after its customer rate changes?
 - **OPEN-ST-005:** Should invoice finalization, delivery, and payment be represented as independent state dimensions rather than one status string?
 
 DEC-PAY-003 resolves OPEN-ST-004 by defining `Invoice.amountPaid` as a transactionally maintained cache subject to reconciliation with application totals.
@@ -714,8 +714,9 @@ Evidence:
 Disposition:
 
 - Consistent with ORD-002 before posting.
-- Conflicts with posted-order pricing immutability after rates change unless a separate frozen-display rule is adopted.
-- Product decision required; see OPEN-ORD-001.
+- DEC-ORD-001 resolves the conflict: live repricing applies only before finalization, and finalized order views use frozen stored prices matching the authoritative invoice.
+
+Remediation status: **RESOLVED** for order list/detail reads and posting freeze behavior.
 
 ### 10.2 Posted-order updates are not rejected by the server
 
@@ -910,6 +911,8 @@ Classification:
 - This creates a structural risk that equivalent pricing surfaces diverge.
 - The required product outcome is consistent pricing; whether engineering uses one pure function, a shared service, or another design is an engineering decision.
 
+Remediation status: **PARTIAL** — mutable order list/detail reads and posting now use `src/services/pricing.ts`; create/save, draft generation/synchronization, and seed paths still contain duplicated calculations.
+
 ### 10.16 Rate edits do not synchronize stored drafts
 
 **OBS-PRC-002 — OBSERVED**
@@ -923,6 +926,8 @@ Evidence:
 - `src/controllers/invoiceController.ts:132-198`
 
 Classification: Requirements gap pending OPEN-PRC-001. The README does not unambiguously establish whether a rate edit alone must update existing drafts immediately.
+
+Remediation status: **RESOLVED** — rate updates now atomically synchronize affected mutable order prices and draft invoice lines/totals.
 
 ### 10.17 Missing rates are created from list price
 
@@ -1006,28 +1011,19 @@ Classification: Product-model gap. OPEN-ST-005 must be resolved before treating 
 
 No item in this section is approved merely by appearing here.
 
-### OPEN-ORD-001 — Posted-order display after a rate change
+### DEC-ORD-001 — Mutable and finalized order display
 
-Conflict:
+Orders without a finalized invoice and orders with a DRAFT invoice use current rates. Once an invoice is finalized, order list and detail views use frozen stored order-item prices that MUST match the authoritative finalized invoice snapshot. Later rate changes do not alter or hypothetically reprice the finalized order display.
 
-- ORD-002 says order totals use current rates whenever viewed.
-- ORD-005 says pricing associated with a posted order cannot be edited.
+Status: APPROVED. Resolves OPEN-ORD-001 and OPEN-ST-003.
 
-Options:
+### DEC-PRC-001 — Rate changes and mutable orders/drafts
 
-1. Live repricing applies only until posting; posted order views use frozen prices.
-2. Posted order views show current hypothetical prices while clearly distinguishing the invoiced snapshot.
-3. Another explicitly defined behavior.
+Updating a rate logically affects all existing orders that do not have a finalized invoice. Their mutable order prices and any DRAFT invoice MUST reflect the new rate before they are next returned or posted.
 
-Status: OPEN.
+“Immediately” defines externally visible behavior. The implementation may eagerly synchronize affected records or use version-aware recomputation, provided no stale mixed state is exposed.
 
-### OPEN-PRC-001 — Rate changes and existing mutable orders
-
-Question:
-
-Does updating a rate immediately affect all existing open orders and draft invoices, only when those orders are next saved, or only for newly created orders?
-
-Status: OPEN.
+Status: APPROVED. Resolves OPEN-PRC-001.
 
 ### OPEN-PRC-002 — Multiple combo discounts
 
@@ -1616,6 +1612,8 @@ Approved decisions:
 - **DEC-PAY-001:** Excess received cash remains unapplied and cannot be forced onto invoices.
 - **DEC-PAY-002:** Applications must be positive, same-customer, finalized-invoice, and within payment and invoice balances.
 - **DEC-PAY-003:** Application batches are atomic and maintain `amountPaid = sum(applications)`.
+- **DEC-ORD-001:** Mutable orders use current rates; finalized order views use frozen prices matching the finalized invoice.
+- **DEC-PRC-001:** Rate changes immediately synchronize existing mutable orders and draft invoices.
 
 All other OPEN and PROPOSED items remain unapproved.
 

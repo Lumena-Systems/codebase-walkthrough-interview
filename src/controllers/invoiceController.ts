@@ -2,6 +2,7 @@ import { prisma } from "../db";
 import { InvoiceModel, toInvoiceModel } from "../models/invoice";
 import { toTransmissionModel, TransmissionModel } from "../models/transmission";
 import { renderInvoicePdf } from "../services/pdf";
+import { calculateOrderPricing } from "../services/pricing";
 import {
   attachDocument,
   checkPortalJob,
@@ -234,60 +235,28 @@ export async function postInvoice(invoiceId: string): Promise<InvoiceModel> {
       where: { OR: [{ customerId: order.customerId }, { customerId: null }] },
       include: { products: true },
     });
-    const idsInOrder = order.items.map((item) => item.productId);
-    const finalLines = order.items.map((item) => {
-      let unitPrice = item.rate.unitPrice;
-      const tiers =
-        (item.rate.tiers as unknown as
-          | {
-              upTo: number | null;
-              unitPrice: number;
-              floor?: number | null;
-              ceiling?: number | null;
-            }[]
-          | null) ?? [];
-      if (tiers.length > 0 && item.quantity > 0) {
-        let total = 0;
-        let lower = 0;
-        for (const interval of [...tiers].sort(
-          (a, b) => (a.upTo ?? Infinity) - (b.upTo ?? Infinity)
-        )) {
-          const upper = interval.upTo ?? Infinity;
-          const units = Math.min(item.quantity, upper) - lower;
-          if (units > 0) {
-            let charge = units * interval.unitPrice;
-            if (interval.floor != null && charge < interval.floor) charge = interval.floor;
-            if (interval.ceiling != null && charge > interval.ceiling)
-              charge = interval.ceiling;
-            total += charge;
-          }
-          lower = upper;
-          if (upper >= item.quantity) break;
-        }
-        unitPrice = total / item.quantity;
-      }
-      for (const combo of combos) {
-        const comboProductIds = combo.products.map((p) => p.id);
-        if (
-          comboProductIds.every((pid) => idsInOrder.includes(pid)) &&
-          comboProductIds.includes(item.productId)
-        ) {
-          unitPrice = unitPrice * (1 - combo.percentOff / 100);
-        }
-      }
+    const pricing = calculateOrderPricing(order.items, combos);
+    const finalLines = order.items.map((item, index) => {
+      const pricedItem = pricing.items[index];
       return {
         description: `${item.product.name} @ ${item.product.unit}`,
         quantity: item.quantity,
-        unitPrice,
-        amount: unitPrice * item.quantity,
+        unitPrice: pricedItem.unitPrice,
+        amount: pricedItem.amount,
       };
     });
 
+    for (const pricedItem of pricing.items) {
+      await tx.orderItem.update({
+        where: { id: pricedItem.id },
+        data: { unitPrice: pricedItem.unitPrice },
+      });
+    }
     await tx.invoiceLine.deleteMany({ where: { invoiceId } });
     await tx.invoice.update({
       where: { id: invoiceId },
       data: {
-        total: finalLines.reduce((sum, line) => sum + line.amount, 0),
+        total: pricing.total,
         lines: { create: finalLines },
       },
     });
