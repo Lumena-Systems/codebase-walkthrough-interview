@@ -1,0 +1,1214 @@
+# Meridian Integrity and Hardening Report
+
+**Status:** DRAFT — issue register and implementation plan  
+**Implementation status:** No application fixes have been recorded in this report yet  
+**Product authority:** [`PRODUCT_CONTRACT.md`](./PRODUCT_CONTRACT.md)  
+**Source brief:** [`README.md`](./README.md)
+
+## 1. Purpose
+
+The README requests:
+
+1. High-impact fixes to the reported customer and accounting problems.
+2. A prioritized report for issues not fixed.
+3. System improvements that are inappropriate or impossible to implement fully in the mock environment.
+4. Preventive, detective, and recovery controls that remain effective when engineers make mistakes.
+
+This report is the prioritized issue register and eventual implementation record for that deliverable.
+
+No OPEN product decision from `PRODUCT_CONTRACT.md` is resolved merely by appearing here. Proposed fixes that depend on an OPEN decision remain blocked until that decision is approved.
+
+## 2. Executive summary
+
+The current application demonstrates the intended order-to-cash workflow, but it does not yet provide a trustworthy financial system of record.
+
+The three incidents in the README have direct structural causes:
+
+- **Price mismatches:** pricing is implemented repeatedly and different surfaces read different mutable or snapshotted values.
+- **Historical revenue changes:** reports calculate revenue from mutable order-item prices rather than immutable posted invoice facts; posted invoice dates also remain editable.
+- **Invoices believed sent but not received:** transmission state is optimistic, the invoice is marked sent before its document is rendered and attached, and there is no durable retry/reconciliation/alerting workflow.
+
+The same patterns also expose payment corruption, partial multi-write operations, race conditions, and weak recovery options.
+
+The recommended architecture remains a modular TypeScript monolith backed by Postgres. The expected scale does not justify introducing microservices or a distributed event platform. The system instead needs strong domain boundaries, exact financial arithmetic, transactional commands, immutable posted facts, a durable transmission outbox/worker, reconciliation, and auditability.
+
+## 3. Prioritization method
+
+### P0 — Immediate financial/customer integrity
+
+An issue is P0 when it can:
+
+- Change historical financial results
+- Mutate finalized customer documents
+- Create or lose money
+- Falsely claim that an invoice was transmitted
+- Produce partial financial state
+- Directly reproduce a founding customer escalation
+
+### P1 — Required systemic hardening
+
+An issue is P1 when it materially increases the likelihood, blast radius, or undetectability of a P0 incident, or blocks reliable operation at the stated scale.
+
+### P2 — Engineering maturity and scale
+
+An issue is P2 when it primarily affects maintainability, performance, usability, deployment maturity, or future risk without currently demonstrating direct financial corruption.
+
+### Finding classifications
+
+- **Confirmed violation:** Current behavior contradicts an EXPLICIT or accepted DERIVED requirement.
+- **Integrity risk:** Current behavior can produce corruption or inconsistency, but the exact product policy may still need approval.
+- **Product gap:** The README does not define the required behavior.
+- **Operational gap:** Prevention may exist, but detection or recovery is inadequate.
+- **Engineering improvement:** A proposed implementation mechanism rather than a product requirement.
+
+## 4. Prioritized issue register
+
+### P0 summary
+
+| ID | Finding | Classification | Primary impact |
+| --- | --- | --- | --- |
+| FIN-001 | Reports calculate revenue from mutable order items | Confirmed violation | Closed-period revenue changes |
+| FIN-002 | Posted orders remain editable through the server | Confirmed violation | Finalized pricing and customer data can change |
+| FIN-003 | Adding a permitted comment rerates a posted order | Confirmed violation | Harmless user action changes historical revenue |
+| FIN-004 | Posted invoices can be posted repeatedly and rewritten | Confirmed violation | Final customer document is not immutable |
+| FIN-005 | Posted invoice dates remain editable | Confirmed violation | Revenue can move between accounting periods |
+| PRC-001 | Pricing has multiple implementations and conflicting sources | Integrity risk | Order table/detail/invoice mismatches |
+| PAY-001 | Payment applications can exceed received cash | Confirmed violation | System creates money that was never received |
+| PAY-002 | Payment application is non-atomic and concurrency-unsafe | Integrity risk | Applications and invoice balances diverge |
+| ORD-001 | Order item IDs are not scoped to the order being updated | Integrity risk | One order request can mutate another order's item |
+| TX-001 | Draft invoices can be transmitted | Confirmed violation | Mutable, unfinalized invoice reaches customer |
+| TX-002 | Invoice is marked sent before PDF render/attachment succeeds | Confirmed violation | False transmission success |
+| TX-003 | Delivery has no durable failure, retry, or reconciliation workflow | Operational gap | Missing invoices remain unknown until overdue |
+| CTL-001 | Financial workflows lack encompassing transactions | Integrity risk | Crashes/errors leave partial state |
+
+### P1 summary
+
+| ID | Finding | Classification | Primary impact |
+| --- | --- | --- | --- |
+| MONEY-001 | Monetary values use binary floating point and no approved rounding policy | Product gap / risk | Non-deterministic or irreconcilable amounts |
+| RPT-001 | Reports include every invoice status | Product gap | Draft or otherwise ineligible values may be reported |
+| RPT-002 | Report date-boundary and timezone semantics are undefined | Product gap / risk | Invoices may appear in the wrong range or period |
+| CLOSE-001 | No closed-period representation or enforcement exists | Product gap | Backdating remains preventable only by user discipline |
+| PRC-002 | Rate edits do not synchronize stored draft invoices | Product gap / risk | Draft display may be stale relative to current pricing |
+| PRC-003 | Rate/tier/combo inputs are not validated | Integrity risk | Negative, malformed, or excessive pricing rules |
+| PRC-004 | Order-list response mixes a live total with stale stored line amounts | Integrity risk | API response can disagree with itself |
+| RATE-001 | Rates are mutable singletons rather than versioned agreements | Architecture gap | Cannot reconstruct why a historical price was used |
+| PAY-003 | Invoice `amountPaid` duplicates application totals without reconciliation | Integrity risk | Cached paid amount drifts from payment evidence |
+| PAY-004 | Customer ownership, invoice balance, and invoice eligibility are unchecked | Product gap / risk | Cross-customer or invalid applications |
+| PAY-005 | Payment receipt accepts zero or negative amounts | Integrity risk / product gap | Cash ledger can be reduced or polluted |
+| STATE-001 | One invoice status conflates finalization, delivery, and payment | Product-model gap | Material states cannot be represented accurately |
+| TX-004 | Missing portal/clearinghouse configuration falls back to `"unknown"` | Integrity risk | Invalid destination is treated as a valid submission |
+| TX-005 | PDF renderer is fixed-size and not a durable document artifact | Integrity/operational risk | Large invoices fail; sent document cannot be proven |
+| INV-001 | Duplicate invoice generation is unhandled after rerating writes | Integrity risk | Retry can mutate order pricing and then fail opaquely |
+| ID-001 | Order and invoice identifiers use `count + 1` | Integrity risk | Concurrency collisions and possible reuse |
+| API-001 | Write endpoints lack schema/range validation and typed errors | Integrity risk | Invalid data reaches financial workflows |
+| IDEMP-001 | Financial commands have no idempotency contract | Integrity risk | Retries/double-clicks duplicate effects |
+| AUTH-001 | API has no authentication, authorization, or trusted actor identity | Product/security gap | Any reachable client can perform financial actions |
+| AUDIT-001 | Financial changes lack actor, reason, and immutable audit history | Operational gap | Cannot attribute, investigate, or safely correct changes |
+| RECON-001 | No automated financial or delivery reconciliation exists | Operational gap | Corruption remains undetected |
+| TEST-001 | No automated test suite protects financial invariants | Engineering/control gap | Regressions depend on code review alone |
+| DB-001 | Statuses and financial ranges lack database constraints | Integrity risk | Application mistakes persist invalid state |
+| MIG-001 | Schema uses `db push` rather than versioned migrations | Engineering/operational gap | Production changes are not controlled or reversible |
+
+### P2 summary
+
+| ID | Finding | Classification | Primary impact |
+| --- | --- | --- | --- |
+| SCALE-001 | Orders and invoices are returned without pagination | Engineering improvement | Memory/latency degradation at stated scale |
+| SCALE-002 | Order lists load all combos and price every order in application code | Engineering improvement | Read amplification and repeated computation |
+| SCALE-003 | Payment list is silently capped at 100 without pagination | Confirmed UI/data limitation | Cash summary omits older payments |
+| PRC-005 | Schema tier documentation says `minQty` while the API/code use `upTo` | Documentation defect | Engineers can configure tiers incorrectly |
+| PRC-006 | Duplicate product lines can bypass intended volume-tier aggregation | Product gap | Split lines may undercharge |
+| UI-001 | No create-order UI exists despite documented API capability | Product surface gap | Workflow cannot be completed entirely in UI |
+| UI-002 | Loading, keyboard, modal, and narrow-screen behavior is incomplete | Product quality gap | Accessibility and usability limitations |
+| OPS-001 | Logging is unstructured and no metrics/traces are defined | Operational gap | Slow incident diagnosis |
+| OPS-002 | No health/readiness endpoint or request correlation exists | Operational gap | Automation and incident tracing are weak |
+| OPS-003 | Destructive reset/seed commands have no environment guard | Engineering risk | Operator error could wipe a misconfigured database |
+| DEPLOY-001 | No production build/deployment/runtime definition exists | Engineering improvement | Production operation is unspecified |
+| DOC-001 | Client package name still reflects an older finance-planning project | Repository hygiene | Confusing ownership and artifacts |
+
+## 5. Detailed P0 findings
+
+### FIN-001 — Reports calculate revenue from mutable order items
+
+**Priority:** P0  
+**Classification:** Confirmed violation  
+**Requirements:** REV-001, REV-DER-001  
+**Evidence:** `src/controllers/reportController.ts:27-42`
+
+#### Current behavior
+
+Invoices are selected by `issueDate`, but reported revenue is calculated from the associated order's current stored `OrderItem.unitPrice × quantity`.
+
+Order-item prices are mutable and are rewritten when orders are saved or invoices are generated.
+
+#### Customer impact
+
+A prior month's revenue can change without adding an invoice to that month, directly reproducing the enterprise-customer escalation.
+
+#### Root cause
+
+The report does not read immutable accounting facts. It crosses back from an invoice into mutable operational order data.
+
+#### Required outcome
+
+Report results for unchanged prior-period invoice membership must remain stable.
+
+The canonical report amount and eligible invoice statuses remain OPEN-ST-002, OPEN-REV-001, and OPEN-REV-002.
+
+#### Proposed remediation
+
+- Resolve the canonical posted amount and revenue-eligibility decisions.
+- Read only immutable finalized invoice facts.
+- Add regression tests proving rate edits, comments, and unrelated order operations cannot change prior-period results.
+- Add a reconciliation that compares invoice totals, invoice lines, and report aggregates.
+
+#### Controls
+
+- **Prevent:** Immutable report source; posted-date lock.
+- **Detect:** Stored period control totals and repeat-run comparison.
+- **Recover:** Identify affected invoices and issue auditable adjustments rather than rewriting posted history.
+
+---
+
+### FIN-002 — Posted orders remain editable through the server
+
+**Priority:** P0  
+**Classification:** Confirmed violation  
+**Requirements:** ORD-005, INV-DER-001  
+**Evidence:** `src/controllers/orderController.ts:221-336`
+
+#### Current behavior
+
+The UI disables core edits after posting, but `saveOrder` performs no server-side invoice-status check.
+
+#### Customer impact
+
+Direct API calls, future UI mistakes, or internal integrations can change the customer, order date, notes, quantities, rate links, and pricing associated with a posted invoice.
+
+#### Root cause
+
+The lifecycle invariant is implemented as presentation logic rather than a domain rule.
+
+#### Proposed remediation
+
+- Enforce the posted-order mutation rule in the server/domain boundary.
+- Separate comment creation from financial order mutation.
+- Reject prohibited changes before any writes occur.
+- Add integration tests that bypass the UI.
+
+#### Controls
+
+- **Prevent:** Server guard plus transaction/database constraint where practical.
+- **Detect:** Reconcile posted-invoice snapshots against protected source metadata.
+- **Recover:** Flag existing mismatches for manual review and adjustment.
+
+---
+
+### FIN-003 — Adding a comment rerates a posted order
+
+**Priority:** P0  
+**Classification:** Confirmed violation  
+**Requirements:** ORD-005, ORD-006, ORD-DER-001  
+**Evidence:** `src/controllers/orderController.ts:279-335`
+
+#### Current behavior
+
+A comment-only request creates the comment and then unconditionally rerates every order item.
+
+#### Customer impact
+
+An explicitly allowed, seemingly harmless action can change the mutable values used by reports, altering historical revenue.
+
+#### Root cause
+
+Commenting and financial saving share one command with unconditional side effects.
+
+#### Proposed remediation
+
+- Introduce a comment-only operation or early comment path with no financial writes.
+- Apply posted-state validation before any other mutation.
+- Test that comments preserve order prices, invoice facts, and report results.
+
+#### Controls
+
+- **Prevent:** Command separation and write-set minimization.
+- **Detect:** Audit/reconciliation of financial writes initiated by non-financial actions.
+- **Recover:** Reconstruct affected report values from immutable invoice facts.
+
+---
+
+### FIN-004 — Posted invoices can be posted repeatedly and rewritten
+
+**Priority:** P0  
+**Classification:** Confirmed violation  
+**Requirements:** INV-004, INV-005, INV-DER-001, INV-DER-002  
+**Evidence:** `src/controllers/invoiceController.ts:202-266`
+
+#### Current behavior
+
+`postInvoice` does not require `DRAFT`. Every invocation recalculates lines from current rates, deletes existing lines, rewrites the total, and sets a new `postedAt`.
+
+#### Customer impact
+
+A finalized invoice can silently acquire different prices, dates, or posting evidence.
+
+#### Root cause
+
+Posting is implemented as a repeatable recalculation endpoint rather than a one-way state transition.
+
+#### Proposed remediation
+
+- Require DRAFT as the source state.
+- Make posting one atomic command.
+- Compute and persist final lines exactly once.
+- Reject or safely return the prior result for duplicate requests after the idempotency decision is approved.
+
+#### Controls
+
+- **Prevent:** State guard, transaction, immutable fields, idempotency.
+- **Detect:** Posted invoice checksum/version invariant.
+- **Recover:** Adjustment workflow; never destructive reposting.
+
+---
+
+### FIN-005 — Posted invoice dates remain editable
+
+**Priority:** P0  
+**Classification:** Confirmed violation  
+**Requirements:** INV-005, INV-DER-001, REV-001  
+**Evidence:** `src/controllers/invoiceController.ts:117-129`
+
+#### Current behavior
+
+Issue and due dates can be updated in every invoice status.
+
+#### Customer impact
+
+Changing a posted issue date moves revenue between reporting periods without creating an invoice.
+
+#### Root cause
+
+Date editing has no lifecycle guard, and there is no period-close enforcement.
+
+#### Proposed remediation
+
+- Allow date changes only while the invoice is mutable.
+- Resolve closed-period representation and timezone semantics.
+- Test that posted invoices cannot be rebucketed.
+
+#### Controls
+
+- **Prevent:** Posted-date lock and optional period lock.
+- **Detect:** Report-period membership reconciliation.
+- **Recover:** Auditable correction in an allowed period.
+
+---
+
+### PRC-001 — Pricing has multiple implementations and conflicting sources
+
+**Priority:** P0  
+**Classification:** Integrity risk  
+**Requirements:** PRC-001–005, AC-PRICE-001  
+**Evidence:** `src/controllers/orderController.ts`, `src/controllers/invoiceController.ts`, `prisma/seed.ts`
+
+#### Current behavior
+
+Tiering, floors/ceilings, blended pricing, and combos are independently implemented across reads, saves, invoice generation, draft sync, posting, and seeding. Surfaces also read a mix of current rates, stored order prices, and invoice snapshots.
+
+#### Customer impact
+
+Equivalent orders can display or persist different numbers, directly matching the reported order-table/detail/invoice discrepancies.
+
+#### Root cause
+
+No authoritative pricing calculation or explicit mutable-versus-finalized source model exists.
+
+#### Proposed remediation
+
+- Resolve remaining pricing decisions in `PRODUCT_CONTRACT.md`.
+- Extract one pure, testable pricing calculation with explicit inputs and outputs.
+- Use it for every mutable pricing surface and final posting.
+- Ensure finalized views read immutable snapshots rather than repricing.
+- Add golden boundary/floor/ceiling/combo tests after rounding and stacking decisions are approved.
+
+#### Controls
+
+- **Prevent:** One pricing authority and exact arithmetic.
+- **Detect:** Cross-surface consistency checks and property-based tests.
+- **Recover:** Reprice mutable documents; use adjustments for finalized documents.
+
+---
+
+### PAY-001 — Payment applications can exceed received cash
+
+**Priority:** P0  
+**Classification:** Confirmed violation  
+**Requirements:** PAY-003, PAY-DER-001  
+**Evidence:** `src/controllers/paymentController.ts:42-68`
+
+#### Current behavior
+
+The backend accepts applications without checking the payment's remaining unapplied amount.
+
+#### Customer impact
+
+Meridian can allocate more money than it recorded as received, producing negative unapplied cash and inaccurate invoice balances.
+
+#### Proposed remediation
+
+- Calculate existing plus requested applications under a transaction.
+- Reject requests exceeding recorded cash.
+- Resolve invoice-balance, ownership, eligibility, and overpayment policies separately.
+
+#### Controls
+
+- **Prevent:** Conservation validation under lock/transaction.
+- **Detect:** Payment amount versus application sum reconciliation.
+- **Recover:** Auditable reversal/reapplication workflow.
+
+---
+
+### PAY-002 — Payment application is non-atomic and concurrency-unsafe
+
+**Priority:** P0  
+**Classification:** Integrity risk  
+**Requirements:** PC-003–005, PAY-DER-001  
+**Evidence:** `src/controllers/paymentController.ts:42-68`
+
+#### Current behavior
+
+Applications are processed sequentially. Each row is created before its invoice is read and updated. Concurrent requests can read the same `amountPaid` and overwrite one another.
+
+#### Customer impact
+
+- A batch may partially apply.
+- Application rows can disagree with `Invoice.amountPaid`.
+- Concurrent applications can lose invoice paid-amount updates.
+
+#### Proposed remediation
+
+- Resolve batch-failure semantics.
+- Apply the batch in one transaction.
+- Lock or atomically update affected payment/invoice rows on Postgres.
+- Derive or reconcile `amountPaid` from applications.
+- Add idempotency for retryable commands.
+
+#### Controls
+
+- **Prevent:** Transaction, row locking/serialization, idempotency.
+- **Detect:** `amountPaid = sum(applications)` invariant.
+- **Recover:** Rebuild cache from immutable applications and queue mismatches.
+
+---
+
+### ORD-001 — Order item IDs are not scoped to the target order
+
+**Priority:** P0  
+**Classification:** Integrity risk  
+**Requirements:** PC-003–005, ORD-005  
+**Evidence:** `src/controllers/orderController.ts:273-277`
+
+#### Current behavior
+
+`saveOrder(orderId, { items })` updates each supplied item by item ID alone and does not verify that the item belongs to `orderId`.
+
+#### Customer impact
+
+A malformed or malicious request for one order can alter quantities on another order, including an order associated with a finalized invoice.
+
+#### Proposed remediation
+
+- Validate item ownership before mutation.
+- Update using both order and item identity or reject the entire request.
+- Apply posted-order checks to every affected record.
+- Add cross-order mutation tests.
+
+#### Controls
+
+- **Prevent:** Ownership validation and scoped writes.
+- **Detect:** Audit logs and posted-order invariant scan.
+- **Recover:** Restore mutable orders from audit history; adjust finalized records.
+
+---
+
+### TX-001 — Draft invoices can be transmitted
+
+**Priority:** P0  
+**Classification:** Confirmed violation  
+**Requirements:** TX-DER-002  
+**Evidence:** `src/controllers/invoiceController.ts:269-309`
+
+#### Current behavior
+
+`sendInvoice` performs no lifecycle check. The UI also exposes Send for draft invoices.
+
+#### Customer impact
+
+A customer can receive an invoice whose total and lines are still expected to change.
+
+#### Proposed remediation
+
+- Require a finalized invoice state before transmission.
+- Enforce the rule server-side.
+- Disable or hide invalid UI actions as a secondary guard.
+
+---
+
+### TX-002 — Invoice is marked sent before PDF render/attachment succeeds
+
+**Priority:** P0  
+**Classification:** Confirmed violation  
+**Requirements:** TX-002, TX-DER-001  
+**Evidence:** `src/controllers/invoiceController.ts:275-307`
+
+#### Current behavior
+
+The external stub runs, a transmission is inserted, and the invoice becomes `SENT` before PDF generation and attachment.
+
+#### Customer impact
+
+The system can claim success when no usable invoice document was attached.
+
+#### Proposed remediation
+
+- Resolve the delivery-state model.
+- Persist a transmission attempt.
+- Render/store the immutable document.
+- Attempt handoff.
+- Record evidence-backed success or failure.
+- Update invoice-level delivery state only when its approved criterion is satisfied.
+
+---
+
+### TX-003 — Delivery has no durable failure, retry, or reconciliation workflow
+
+**Priority:** P0  
+**Classification:** Operational gap  
+**Requirements:** TX-003, PC-004, PC-005  
+**Evidence:** `src/services/transmission.ts`, `src/controllers/invoiceController.ts:312-326`
+
+#### Current behavior
+
+- Email and API stubs return immediate success.
+- Portal progress advances only when manually refreshed.
+- No failure state, retry schedule, timeout policy, dead-letter handling, automatic polling, or alert exists.
+
+#### Customer impact
+
+Missing invoices remain unknown until the customer reports nonreceipt or payment becomes overdue.
+
+#### Proposed remediation
+
+In production:
+
+- Durable transmission-attempt records
+- Transactional outbox
+- Background worker
+- Provider idempotency keys
+- Webhook and/or automatic polling
+- Retry/backoff policy
+- Terminal failure states
+- Reconciliation and operator work queue
+- Alert threshold approved by product/operations
+
+The mock can implement the state model and failure-aware service boundary, but cannot prove real provider delivery.
+
+#### Controls
+
+- **Prevent:** Durable idempotent handoff.
+- **Detect:** Poll/webhook reconciliation and stuck-attempt alerts.
+- **Recover:** Retry, fallback channel, and operator resolution.
+
+---
+
+### CTL-001 — Financial workflows lack encompassing transactions
+
+**Priority:** P0  
+**Classification:** Integrity risk  
+**Requirements:** PC-003–005  
+**Evidence:** `src/controllers/orderController.ts`, `src/controllers/invoiceController.ts`, `src/controllers/paymentController.ts`
+
+#### Current behavior
+
+Order creation/save, invoice generation/draft rebuild/posting, payment application, and transmission bookkeeping perform multiple dependent writes without one atomic boundary.
+
+#### Customer impact
+
+An error or process interruption can leave:
+
+- Empty or partially created orders
+- Rerated orders without invoices
+- Invoices with deleted but unrecreated lines
+- Partial payment batches
+- Statuses inconsistent with transmission records
+
+#### Proposed remediation
+
+- Define each financial command's atomic write set.
+- Execute it in a database transaction.
+- On Postgres, use appropriate row locks or serialization for read-modify-write paths.
+- Keep external network calls outside database transactions and coordinate them with an outbox/state machine.
+
+## 6. Detailed P1 findings
+
+### MONEY-001 — Floating-point money and missing rounding policy
+
+**Priority:** P1  
+**Classification:** Product gap / integrity risk  
+**Requirements:** OPEN-MONEY-001  
+**Evidence:** `prisma/schema.prisma`, repeated JavaScript number arithmetic
+
+The current schema and calculations use binary floating point. The README specifies fractional rates and blended prices but does not define currency, precision, or rounding.
+
+#### Proposed next step
+
+Approve:
+
+- Currency support
+- Rate precision
+- Intermediate calculation precision
+- Line rounding point
+- Rounding method
+- Total reconciliation rule
+
+Then migrate to an exact representation appropriate to those decisions. Integer cents alone are insufficient for rates such as `$0.085`; exact decimal rates plus integer/decimal finalized amounts may be appropriate.
+
+---
+
+### RPT-001 — Reports include every invoice status
+
+**Priority:** P1  
+**Classification:** Product gap  
+**Requirements:** OPEN-REV-001  
+**Evidence:** `src/controllers/reportController.ts:28-38`
+
+The report does not filter status. The README does not establish whether DRAFT, POSTED, SENT, or PAID invoices qualify as revenue.
+
+Do not change this behavior until revenue eligibility is approved. Regardless of the decision, eligible reports must read immutable facts.
+
+---
+
+### RPT-002 — Date-boundary and timezone semantics are undefined
+
+**Priority:** P1  
+**Classification:** Product gap / integrity risk  
+**Requirements:** OPEN-CLS-002  
+**Evidence:** `src/controllers/reportController.ts:27-60`
+
+Date strings are parsed directly into JavaScript `Date`. A `to` date becomes an instant used with `lte`, which may exclude invoices later on that calendar date. Quarter/year bucketing uses process-local date methods.
+
+Approve accounting timezone, inclusive/exclusive range semantics, and period-defining date before changing behavior.
+
+---
+
+### CLOSE-001 — No closed-period representation or enforcement
+
+**Priority:** P1  
+**Classification:** Product gap  
+**Requirements:** CLS-001, CLS-002, OPEN-CLS-001
+
+The close happens externally, but Meridian has no record or input that identifies a closed month. It therefore cannot enforce the README's prohibition on dating invoices into one.
+
+#### Proposed options
+
+1. A first-class accounting-period lock.
+2. An externally managed cutoff supplied to Meridian.
+3. Another explicit integration with the customer's close process.
+
+Posted immutability and stable report sources are required independently of the chosen close mechanism.
+
+---
+
+### PRC-002 — Rate edits do not synchronize stored draft invoices
+
+**Priority:** P1  
+**Classification:** Product gap / integrity risk  
+**Requirements:** OPEN-PRC-001  
+**Evidence:** `src/controllers/rateController.ts:46-60`, `src/controllers/invoiceController.ts:132-198`
+
+A rate edit changes only the rate row. Existing stored draft lines remain unchanged until an order save invokes synchronization, while order reads immediately use current rates.
+
+Resolve whether rate changes alone should update existing drafts. Then make draft reads, persistence, and posting conform to that decision.
+
+---
+
+### PRC-003 — Pricing inputs are not validated
+
+**Priority:** P1  
+**Classification:** Integrity risk / product gap  
+**Requirements:** OPEN-API-001, pricing ambiguities in Product Contract §8.3
+
+Rates, tiers, combo percentages, quantities, floors, and ceilings have no approved or enforced ranges. Malformed schedules can undercharge, overcharge, skip quantities, or produce negative values.
+
+The product contract must approve valid ranges and malformed-schedule behavior before enforcement is implemented.
+
+---
+
+### PRC-004 — Order-list response mixes live totals with stale lines
+
+**Priority:** P1  
+**Classification:** Integrity risk  
+**Evidence:** `src/models/order.ts:47-76`, `src/controllers/orderController.ts:21-66`
+
+`toOrderModel` maps stored order-item prices and amounts. `listOrders` then recomputes only `model.total` from current rates, leaving `items[].unitPrice` and `items[].amount` unchanged.
+
+An API consumer can therefore receive a response where `order.total !== sum(order.items[].amount)`.
+
+#### Proposed remediation
+
+- Return a consistently priced order DTO from the authoritative pricing calculation, or
+- Use a list DTO that omits line-level financial values.
+- Add a response invariant test.
+
+---
+
+### RATE-001 — Mutable rates lack agreement history
+
+**Priority:** P1  
+**Classification:** Architecture gap  
+**Evidence:** `prisma/schema.prisma:38-53`, `src/controllers/rateController.ts:48-60`
+
+Each customer/product has one mutable rate row. `effectiveDate` exists but does not select a version.
+
+#### Impact
+
+- Historical agreement reconstruction is impossible from rates alone.
+- Audit cannot explain which commercial terms produced a price.
+- Future date-effective pricing cannot be represented safely.
+
+#### Proposed remediation
+
+After effective-date semantics are approved, use immutable rate versions with validity ranges and retain the exact pricing evidence used by finalized invoice lines.
+
+---
+
+### PAY-003 — `amountPaid` duplicates application totals
+
+**Priority:** P1  
+**Classification:** Integrity risk  
+**Requirements:** OPEN-ST-004  
+**Evidence:** `prisma/schema.prisma:105-156`, `src/controllers/paymentController.ts:56-65`
+
+Invoice `amountPaid` is incrementally maintained while payment applications independently record the same fact. No invariant or reconciliation guarantees equality.
+
+Resolve whether `amountPaid` is derived or cached. If cached, update it transactionally and reconcile it against applications.
+
+---
+
+### PAY-004 — Ownership, balance, and eligibility checks are absent
+
+**Priority:** P1  
+**Classification:** Product gap / integrity risk  
+**Requirements:** OPEN-PAY-001, OPEN-PAY-002  
+**Evidence:** `src/controllers/paymentController.ts:42-68`
+
+Applications do not verify:
+
+- Payment and invoice customer match
+- Invoice has remaining balance
+- Invoice state is eligible
+- Application is positive
+
+These are not all explicitly decided by the README. Resolve the product policies, then enforce them in the same atomic command as payment conservation.
+
+---
+
+### PAY-005 — Payment receipt accepts zero or negative amounts
+
+**Priority:** P1  
+**Classification:** Integrity risk / product gap  
+**Requirements:** OPEN-API-001  
+**Evidence:** `src/controllers/paymentController.ts:26-39`
+
+`recordPayment` persists the supplied amount without range validation.
+
+The README defines a payment as cash received, which strongly suggests a positive amount, but reversal/refund behavior is not specified. Approve the valid receipt range and model reversals explicitly rather than overloading negative receipts.
+
+---
+
+### STATE-001 — Invoice status conflates finalization, delivery, and payment
+
+**Priority:** P1  
+**Classification:** Product-model gap  
+**Requirements:** OPEN-ST-005, OPEN-STATE-001  
+**Evidence:** `prisma/schema.prisma:105-122`
+
+One linear value cannot represent:
+
+- Posted but fully paid before delivery
+- Delivered and partially paid
+- Delivery failed but later paid
+- Multiple transmission attempts with mixed outcomes
+
+Model finalization, delivery, and payment as independent dimensions unless a simpler approved model can represent every required scenario.
+
+---
+
+### TX-004 — Missing destination configuration falls back to `"unknown"`
+
+**Priority:** P1  
+**Classification:** Integrity risk  
+**Evidence:** `src/controllers/invoiceController.ts:275-283`
+
+Portal/API submission continues when required customer identifiers are absent.
+
+Reject unsupported channel/customer combinations before creating a success state. Provide a clear operator-facing configuration error.
+
+---
+
+### TX-005 — PDF rendering is fixed-size and non-durable
+
+**Priority:** P1  
+**Classification:** Integrity / operational risk  
+**Requirements:** OPEN-TX-003  
+**Evidence:** `src/services/pdf.ts`
+
+The renderer:
+
+- Uses a fixed 64 KiB buffer
+- Throws on overflow
+- Produces a minimal text-like payload rather than a durable document artifact
+- Does not store document identity, checksum, or immutable content reference
+
+Approve supported document size and format. Persist the exact finalized document or a reproducible immutable snapshot/checksum so delivery can be proven.
+
+---
+
+### INV-001 — Duplicate invoice generation is unhandled after rerating writes
+
+**Priority:** P1  
+**Classification:** Integrity risk  
+**Requirements:** INV-001, IDEMP-001  
+**Evidence:** `src/controllers/invoiceController.ts:42-114`, `prisma/schema.prisma:105-122`
+
+Invoice generation rerates and writes order items before attempting to create an invoice. If an invoice already exists, the unique `orderId` constraint causes creation to fail after those earlier writes.
+
+#### Proposed remediation
+
+- Check and lock the order/invoice relationship within a transaction.
+- Decide whether duplicate generation returns the existing draft or a stable conflict.
+- Do not mutate order pricing on a rejected duplicate request.
+
+---
+
+### ID-001 — Count-based identifier generation
+
+**Priority:** P1  
+**Classification:** Integrity risk / product gap  
+**Requirements:** OPEN-ID-001  
+**Evidence:** `src/controllers/orderController.ts:132-136`, `src/controllers/invoiceController.ts:37-40`
+
+Concurrent requests can generate the same next value. Deletion may allow reuse.
+
+Approve uniqueness, ordering, gaps, and reuse semantics; then use a Postgres sequence or another concurrency-safe allocator.
+
+---
+
+### API-001 — Missing validation and typed errors
+
+**Priority:** P1  
+**Classification:** Integrity risk  
+**Requirements:** OPEN-API-001  
+**Evidence:** `src/views`, `src/server.ts:10-13`
+
+Raw request values enter controllers and every error is exposed as HTTP 500.
+
+After input rules are approved:
+
+- Validate at the boundary.
+- Use stable domain error codes.
+- Map malformed input, conflicts, missing records, and unexpected failures appropriately.
+- Avoid exposing raw internal errors.
+
+---
+
+### IDEMP-001 — No idempotency contract
+
+**Priority:** P1  
+**Classification:** Integrity risk / product gap  
+**Requirements:** INV-DER-002, OPEN-TX-002
+
+Posting, invoice generation, transmission, and payment application may be retried after client/network uncertainty.
+
+Approve per-command duplicate behavior. Use idempotency keys or immutable command records where duplicate effects would be harmful.
+
+---
+
+### AUTH-001 — No authentication, authorization, or trusted actor identity
+
+**Priority:** P1  
+**Classification:** Product/security gap  
+**Evidence:** `src/server.ts`, `src/views`, client-supplied comment author in `src/controllers/orderController.ts:279-285`
+
+The API has no authenticated principal or authorization checks. If reachable by an untrusted network client, every financial command is exposed and audit identity can be spoofed.
+
+The README does not define users, roles, or tenancy. Before designing authorization, approve:
+
+- Who operates Meridian
+- Whether customers have direct access
+- Which roles may price, post, send, apply cash, close periods, and correct records
+- Tenant/customer data boundaries
+
+---
+
+### AUDIT-001 — No immutable audit history
+
+**Priority:** P1  
+**Classification:** Operational gap  
+**Evidence:** Financial models generally lack actor, reason, version, and before/after evidence.
+
+The system cannot reliably answer:
+
+- Who changed a rate, order, invoice date, or payment?
+- Why was it changed?
+- What was the previous value?
+- Which records and reports were affected?
+
+Add actor attribution, reason codes where appropriate, immutable events, and protected retention after authorization requirements are approved.
+
+---
+
+### RECON-001 — No automated reconciliation
+
+**Priority:** P1  
+**Classification:** Operational gap  
+**Requirements:** PC-004, PC-005
+
+Recommended invariant jobs:
+
+- Posted invoice total equals immutable line sum
+- Posted invoice checksum never changes
+- Invoice paid amount equals application sum
+- Payment application sum does not exceed received amount
+- Report period control total remains stable for unchanged membership
+- Every sent/delivered invoice has supporting transmission/document evidence
+- No transmission remains non-terminal beyond its approved threshold
+
+Violations should create actionable records and alerts rather than only logs.
+
+---
+
+### TEST-001 — No automated financial-invariant tests
+
+**Priority:** P1  
+**Classification:** Engineering/control gap
+
+The repository has no unit, integration, or end-to-end tests.
+
+Minimum suite:
+
+- Pure pricing examples and boundary properties
+- Order/draft synchronization
+- Posting immutability and retries
+- Comment isolation
+- Stable prior-period reporting
+- Payment conservation/concurrency
+- Transmission failure ordering
+- API-level lifecycle enforcement
+
+---
+
+### DB-001 — Missing database-level constraints
+
+**Priority:** P1  
+**Classification:** Integrity risk
+
+Statuses and methods are free-form strings, and most financial ranges have no database constraints.
+
+After product decisions are approved, enforce invariants at the lowest practical layer using:
+
+- Enums/check constraints
+- Unique constraints
+- Foreign-key ownership
+- Nonnegative/range constraints
+- Immutable-state triggers only where application transactions cannot provide sufficient protection
+
+Avoid duplicating complex pricing policy in database triggers.
+
+---
+
+### MIG-001 — No versioned migration strategy
+
+**Priority:** P1  
+**Classification:** Engineering/operational gap
+
+The repository uses Prisma `db push` and has no migration history.
+
+Production Postgres requires reviewed forward migrations, data backfills, compatibility sequencing, validation, and rollback/roll-forward plans.
+
+## 7. Detailed P2 findings
+
+### SCALE-001 — Unpaginated order and invoice lists
+
+Both list endpoints load all records and nested relations. At the stated customer/order volume, introduce cursor-based pagination, stable sorting, filters, and summary queries.
+
+### SCALE-002 — Read-time application pricing amplification
+
+Order listing loads every combo and recalculates every order in application code. After pricing semantics are centralized, profile the real workload and introduce bounded queries/caching only where evidence supports it.
+
+### SCALE-003 — Payment list silently caps at 100
+
+`listPayments` uses `take: 100`, but the API exposes no pagination metadata or continuation. The Cash Application page computes received and unapplied totals from this truncated set, making its summary inaccurate once more than 100 payments exist.
+
+Evidence:
+
+- `src/controllers/paymentController.ts:9-15`
+- `client/src/pages/CashApplicationPage.tsx:19-28`
+
+### PRC-005 — Tier schema documentation disagrees with the API
+
+The Prisma schema comment describes tier objects using `minQty`, while the README, models, UI, and pricing code use `upTo`.
+
+Evidence:
+
+- `prisma/schema.prisma:38-46`
+- `README.md:100`
+- `src/models/rate.ts:9-17`
+
+Correct documentation and enforce one validated tier schema before extending pricing behavior.
+
+### PRC-006 — Duplicate product lines may bypass aggregate volume pricing
+
+The order model permits the same product on multiple lines. Current pricing evaluates each line independently, so splitting one quantity across lines may produce a different tier charge than one aggregated line.
+
+The README does not define whether tiers apply per line or per product total. Record and approve that decision before treating either result as correct.
+
+### UI-001 — Missing create-order UI
+
+The README documents `POST /api/orders`, but the UI only lists and edits seeded orders. Decide whether complete user-driven order creation belongs in this product revision.
+
+### UI-002 — Accessibility and responsive gaps
+
+Clickable table rows are not keyboard controls; modals lack complete focus management; detail loading often renders blank; wide tables and the fixed sidebar do not adapt fully to narrow screens.
+
+These are real quality issues but rank below financial integrity.
+
+### OPS-001 — Insufficient operational telemetry
+
+Only console output exists. Add structured logs, correlation/command IDs, domain metrics, traces around external calls, dashboards, and alerts tied to approved service objectives.
+
+### OPS-002 — Missing health/readiness and request correlation
+
+The API provides no health/readiness endpoint and no correlation identifier across HTTP requests, financial commands, database writes, and transmission attempts.
+
+Add these as operational controls when defining the production runtime.
+
+### OPS-003 — Destructive database commands lack an environment guard
+
+`db:reset` force-resets and seeds the configured database, while `db:seed` also wipes all records. These are appropriate local tools but dangerous if pointed at a production-like database.
+
+Add explicit environment/database allowlisting before production operational tooling is introduced.
+
+### DEPLOY-001 — Missing production operation model
+
+There is no production server build, container/process definition, client hosting configuration, environment strategy, or worker deployment.
+
+### DOC-001 — Package naming drift
+
+The client package is still named `finance-planning-client`, likely inherited from a prior exercise. Rename when repository hygiene work is undertaken.
+
+## 8. Proposed architecture
+
+### 8.1 Keep a modular monolith
+
+The expected volume is comfortably within a well-designed Postgres-backed monolith. Recommended module boundaries:
+
+- Catalog and rate agreements
+- Pricing
+- Orders
+- Invoicing/posting
+- Payments/cash application
+- Transmission
+- Reporting/reconciliation
+- Audit
+
+Each module should expose explicit commands and queries rather than sharing mutable ORM operations across controllers.
+
+### 8.2 Separate mutable operational data from immutable accounting facts
+
+```text
+Mutable rates/order
+    → deterministic pricing
+    → mutable draft invoice
+    → atomic posting
+    → immutable posted invoice/document
+    → reporting, delivery, and payment reference immutable facts
+```
+
+Corrections to posted facts should use an approved compensating workflow, not edits.
+
+### 8.3 Transactional command layer
+
+Commands such as create order, generate invoice, synchronize draft, post invoice, and apply payment should:
+
+1. Validate product invariants.
+2. Load/lock the required state.
+3. Compute the complete write set.
+4. Commit atomically.
+5. Emit an outbox/audit event.
+
+External network calls must not occur while a database transaction is held.
+
+### 8.4 Durable transmission pipeline
+
+```text
+Posted invoice
+    → immutable document
+    → outbox record
+    → background worker
+    → provider handoff
+    → webhook/poll reconciliation
+    → terminal evidence-backed state
+    → alert/operator queue on failure or timeout
+```
+
+### 8.5 Reconciliation as a product feature
+
+The CEO's requested guarantee cannot rely only on prevention. Reconciliation must continuously prove that financial and delivery invariants remain true.
+
+## 9. Preventive, detective, and recovery control matrix
+
+| Domain | Prevent | Detect | Recover |
+| --- | --- | --- | --- |
+| Pricing | One pricing authority; exact arithmetic; validated rules | Cross-surface/golden/property tests | Reprice mutable documents; adjust finalized documents |
+| Posting | One-way transactional transition; immutable facts; idempotency | Posted checksum and line-total reconciliation | Credit/debit/void workflow after approval |
+| Revenue | Report from immutable eligible facts; lock posted dates | Period control totals and membership checks | Auditable adjustment in an allowed period |
+| Payments | Conservation, ownership/balance checks, transaction/locks | Payment/application and invoice/application reconciliation | Reversal/reapplication workflow |
+| Transmission | Posted-only send; durable document; outbox/idempotency | Provider reconciliation, stuck-job alerts, document evidence | Retry, fallback channel, operator work queue |
+| Access/audit | Authentication, authorization, scoped commands | Audit review and anomalous-change alerts | Revoke access; compensating financial action |
+| Schema | Constraints and versioned migrations | Migration validation and invariant scans | Roll-forward repair and tested backfill |
+
+## 10. Proposed implementation sequence
+
+This sequence is based on customer/financial impact, not estimated duration.
+
+### Phase 0 — Resolve only blocking product decisions
+
+- Revenue-eligible invoice states and canonical amount
+- Money precision and rounding
+- Posted-order display after rate changes
+- Rate-change effect on drafts
+- Payment ownership/balance/eligibility
+- Delivery-state definitions
+
+### Phase 1 — Establish regression harness
+
+- Add a test runner and isolated database setup.
+- Encode the confirmed incidents before changing behavior.
+- Add pure pricing examples after unresolved pricing decisions are approved.
+
+### Phase 2 — Freeze posted facts and stabilize revenue
+
+- Server-enforced posted-order mutation guard
+- Comment-only non-financial path
+- One-way transactional posting
+- Posted invoice date lock
+- Immutable revenue source
+- Existing-data reconciliation
+
+### Phase 3 — Protect cash application
+
+- Payment conservation
+- Approved ownership/balance/state validation
+- Atomic application batches
+- Concurrency-safe updates
+- `amountPaid` reconciliation
+
+### Phase 4 — Centralize pricing
+
+- One deterministic pricing module
+- Validated tier/combo inputs
+- Consistent order and draft behavior
+- Exact arithmetic after approved money policy
+- Rate-version roadmap
+
+### Phase 5 — Make transmission truthful
+
+- Posted-only transmission
+- Render/store document before handoff
+- Failure-aware attempts
+- Separate delivery state
+- Outbox/worker/retry/reconciliation design
+
+### Phase 6 — Add systemic safeguards
+
+- Idempotency
+- Audit trail
+- Reconciliation jobs
+- Database constraints
+- Versioned migrations
+- Structured telemetry and alerts
+- Closed-period mechanism after approval
+
+### Phase 7 — Scale and product quality
+
+- Pagination and summary queries
+- UI completeness/accessibility
+- Deployment/runtime hardening
+- Repository hygiene
+
+## 11. Mock-environment limitations
+
+The following cannot be honestly completed as production guarantees using only the provided stubs:
+
+- Proving real email delivery or bounce processing
+- Proving external portal upload completion
+- Proving clearinghouse acceptance/rejection behavior
+- Running durable background workers
+- Testing production Postgres locks and failure modes in SQLite
+- Establishing real alert routing and on-call ownership
+- Migrating/reconciling an existing production data set
+
+The mock can still implement and test:
+
+- Correct state transitions
+- Failure-aware interfaces
+- Durable-attempt/outbox schema
+- Idempotency behavior
+- Reconciliation logic against fake providers
+- Transaction boundaries compatible with Postgres
+
+## 12. Implemented changes
+
+No application fixes have been recorded yet.
+
+As work is completed, each entry should include:
+
+- Issue IDs resolved
+- Requirement/invariant IDs
+- Files changed
+- Behavioral explanation
+- Tests added
+- Migration/rollout notes
+- Remaining limitations
+
+## 13. Verification record
+
+Current baseline:
+
+- Server TypeScript typecheck passes.
+- Client TypeScript typecheck passes.
+- No automated tests exist.
+
+Final verification should record:
+
+- Unit/integration/end-to-end test commands and results
+- Typechecks/build results
+- Migration validation
+- Manual incident reproductions
+- Reconciliation results against seeded and migrated data
+
+## 14. PR delivery checklist
+
+- [ ] Blocking product decisions are documented and approved.
+- [ ] Every code change references issue and requirement IDs.
+- [ ] P0 regressions are encoded as automated tests.
+- [ ] Implemented fixes are summarized in §12.
+- [ ] Remaining items retain evidence and priority.
+- [ ] Production/mock limitations are explicit.
+- [ ] Preventive, detective, and recovery controls are addressed.
+- [ ] Typechecks, tests, and builds pass.
+- [ ] Migration and existing-data considerations are documented.
+- [ ] PR description links this report and summarizes reviewer focus.
+
