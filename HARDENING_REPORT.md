@@ -71,7 +71,7 @@ An issue is P2 when it primarily affects maintainability, performance, usability
 - **BLOCKED** — a product decision or production-only dependency is required
 - **NOT STARTED** — identified and prioritized, but not yet implemented
 
-Current verification: 16 automated P0 tests passing, 3 known fail-first regressions, and manual after-fix acceptance pending.
+Current verification: 20 automated P0 tests passing, 1 known fail-first regression, and manual after-fix acceptance pending.
 
 ### P0 summary
 
@@ -86,8 +86,8 @@ Current verification: 16 automated P0 tests passing, 3 known fail-first regressi
 | PAY-001 | DONE | Payment applications can exceed received cash | Confirmed violation | System creates money that was never received |
 | PAY-002 | PARTIAL | Payment application is non-atomic and concurrency-unsafe | Integrity risk | Mock transaction/concurrency checks pass; Postgres verification remains |
 | ORD-001 | DONE | Order item IDs are not scoped to the order being updated | Integrity risk | One order request can mutate another order's item |
-| TX-001 | TEST READY | Draft invoices can be transmitted | Confirmed violation | Mutable, unfinalized invoice reaches customer |
-| TX-002 | TEST READY | Invoice is marked sent before PDF render/attachment succeeds | Confirmed violation | False transmission success |
+| TX-001 | DONE | Draft invoices can be transmitted | Confirmed violation | Mutable, unfinalized invoice reaches customer |
+| TX-002 | DONE | Invoice is marked sent before PDF render/attachment succeeds | Confirmed violation | False transmission success |
 | TX-003 | BLOCKED | Delivery has no durable failure, retry, or reconciliation workflow | Operational gap | Missing invoices remain unknown until overdue |
 | CTL-001 | PARTIAL | Financial workflows lack encompassing transactions | Integrity risk | Crashes/errors leave partial state |
 
@@ -1137,11 +1137,13 @@ This sequence is based on customer/financial impact, not estimated duration.
 
 ### Phase 5 — Make transmission truthful
 
-- Posted-only transmission
-- Render/store document before handoff
-- Failure-aware attempts
-- Separate delivery state
-- Outbox/worker/retry/reconciliation design
+- [x] Finalized-only transmission
+- [x] Render document before provider handoff
+- [x] Atomic successful transmission/invoice bookkeeping
+- [ ] Durable document storage and checksum
+- [ ] Failure-aware attempt state
+- [ ] Separate delivery state
+- [ ] Outbox/worker/retry/reconciliation design
 
 ### Phase 6 — Add systemic safeguards
 
@@ -1303,6 +1305,38 @@ Remaining limitations:
 - Exact decimal arithmetic remains OPEN-MONEY-001.
 - Manual after-fix acceptance remains to be recorded.
 
+### Finalized-only, render-first transmission
+
+**Status:** Implemented for the mock service boundary; automated verification complete, manual after-fix verification pending  
+**Issues:** TX-001, TX-002, CTL-001 transmission-bookkeeping subset  
+**Requirements:** TX-001, TX-002, TX-DER-001, TX-DER-002  
+**Files:** `src/controllers/invoiceController.ts`, `tests/p0-integrity.test.ts`, `PRODUCT_CONTRACT.md`
+
+Changes:
+
+- Requires `postedAt != null` before any transmission work; status text alone cannot bypass finalization.
+- Validates the requested transmission method before rendering or provider invocation.
+- Renders the required immutable invoice PDF before calling the provider.
+- Rendering failure leaves invoice and transmission records unchanged.
+- Attaches the rendered document before recording success.
+- Commits the successful transmission record and invoice-level status update in one transaction.
+
+Tests:
+
+- Draft invoice rejection
+- Unfinalized invoice with misleading POSTED status rejection
+- Successful finalized EMAIL path without financial mutation
+- Oversized PDF failure without successful invoice/transmission state
+
+Remaining limitations:
+
+- Invoice-level `SENT` still conflates delivery state and is unresolved under OPEN-TX-001.
+- Portal `QUEUED` and API `ACCEPTED` semantics remain unresolved.
+- Provider handoff and database bookkeeping are not coordinated by a durable outbox.
+- A failure after provider handoff but before database commit requires the future reconciliation workflow.
+- Document persistence/checksum, retry, polling/webhooks, alerting, and operator recovery remain TX-003/TX-005.
+- Manual after-fix acceptance remains to be recorded.
+
 ## 13. Verification record
 
 Current baseline:
@@ -1314,7 +1348,8 @@ Current baseline:
 - Targeted invoice-integrity regression result: 3 passed.
 - Targeted revenue regression result: 4 passed.
 - Targeted payment-integrity regression result: 8 passed.
-- Full fail-first P0 result after this slice: 16 passed, 3 expected failures remain.
+- Targeted transmission-integrity regression result: 4 passed.
+- Full fail-first P0 result after this slice: 20 passed, 1 expected failure remains.
 - Client TypeScript typecheck passed before implementation and was not affected by this server-only slice.
 
 Final verification should record:

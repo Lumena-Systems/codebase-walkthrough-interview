@@ -816,6 +816,8 @@ Evidence: `src/controllers/invoiceController.ts:269-309`.
 
 Classification: Confirmed violation of TX-DER-002.
 
+Remediation status: **RESOLVED** — transmission now requires finalization evidence (`postedAt != null`) rather than trusting the combined status string.
+
 ### 10.10 Invoice is marked sent before PDF rendering and attachment
 
 **OBS-TX-002 — OBSERVED**
@@ -825,6 +827,8 @@ The carrier stub is invoked, a transmission is created, and the invoice is marke
 Evidence: `src/controllers/invoiceController.ts:275-307`.
 
 Classification: Confirmed violation of TX-DER-001 if rendering or attachment fails.
+
+Remediation status: **RESOLVED** for document-render ordering and successful bookkeeping. PDF rendering now completes before provider invocation, and rendering failure leaves invoice/transmission state unchanged. Durable provider-attempt recovery remains OPEN-TX-001 through OPEN-TX-003.
 
 ### 10.11 Portal queueing marks the invoice sent
 

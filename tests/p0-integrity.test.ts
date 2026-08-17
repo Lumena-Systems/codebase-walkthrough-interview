@@ -384,6 +384,41 @@ describe("P0 financial integrity invariants", () => {
     expect.soft(transmissionCountAfter).toBe(transmissionCountBefore);
   });
 
+  test("TX-DER-002: status text cannot substitute for finalization evidence", async () => {
+    await prisma.invoice.update({
+      where: { id: "inv_6" },
+      data: { status: "POSTED" },
+    });
+    const invoiceBefore = await invoiceFinancialSnapshot("inv_6");
+
+    const outcome = await captureOutcome(() => sendInvoice("inv_6", "EMAIL"));
+
+    expect.soft(outcome.succeeded).toBe(false);
+    expect.soft(await invoiceFinancialSnapshot("inv_6")).toEqual(invoiceBefore);
+    expect.soft(await prisma.transmission.count({ where: { invoiceId: "inv_6" } })).toBe(0);
+  });
+
+  test("TX-002: successful finalized transmission preserves invoice financial facts", async () => {
+    const invoiceBefore = await invoiceFinancialSnapshot("inv_4");
+    const { status: _statusBefore, ...financialBefore } = invoiceBefore;
+    const transmissionCountBefore = await prisma.transmission.count({
+      where: { invoiceId: "inv_4" },
+    });
+
+    const outcome = await captureOutcome(() => sendInvoice("inv_4", "EMAIL"));
+
+    const invoiceAfter = await invoiceFinancialSnapshot("inv_4");
+    const { status: _statusAfter, ...financialAfter } = invoiceAfter;
+    const transmissionsAfter = await prisma.transmission.findMany({
+      where: { invoiceId: "inv_4" },
+    });
+
+    expect.soft(outcome.succeeded).toBe(true);
+    expect.soft(financialAfter).toEqual(financialBefore);
+    expect.soft(transmissionsAfter).toHaveLength(transmissionCountBefore + 1);
+    expect.soft(transmissionsAfter.at(-1)?.method).toBe("EMAIL");
+  });
+
   test("TX-002: PDF rendering failure cannot leave successful transmission state", async () => {
     await prisma.invoice.create({
       data: {

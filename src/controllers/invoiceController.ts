@@ -301,30 +301,15 @@ export async function sendInvoice(invoiceId: string, method: string): Promise<In
     where: { id: invoiceId },
     include: { customer: true, lines: true },
   });
-
-  let result: { status: string; detail: string; externalJobId?: string };
-  if (method === "EMAIL") {
-    result = sendEmail(invoice.customer.email, invoice.number);
-  } else if (method === "PORTAL") {
-    result = createPortalJob(invoice.customer.portalAccount ?? "unknown", invoice.number);
-  } else if (method === "API") {
-    result = submitToClearinghouse(invoice.customer.clearinghouseId ?? "unknown", invoice.number);
-  } else {
+  if (!["EMAIL", "PORTAL", "API"].includes(method)) {
     throw new Error(`Unknown transmission method: ${method}`);
   }
+  if (invoice.postedAt === null) {
+    throw new Error("Only finalized invoices can be transmitted");
+  }
 
-  const transmission = await prisma.transmission.create({
-    data: {
-      invoiceId,
-      method,
-      status: result.status,
-      externalJobId: result.externalJobId ?? null,
-      detail: result.detail,
-    },
-  });
-  await prisma.invoice.update({ where: { id: invoiceId }, data: { status: "SENT" } });
-
-  // Generate the invoice PDF and hand it off for delivery.
+  // Rendering is a required part of every transmission. Complete it before
+  // invoking a provider or recording any successful transmission state.
   const pdf = renderInvoicePdf({
     number: invoice.number,
     customerName: invoice.customer.name,
@@ -334,8 +319,34 @@ export async function sendInvoice(invoiceId: string, method: string): Promise<In
     total: invoice.total,
     lines: invoice.lines,
   });
-  attachDocument(method, transmission.externalJobId ?? transmission.id, pdf);
 
+  let result: { status: string; detail: string; externalJobId?: string };
+  if (method === "EMAIL") {
+    result = sendEmail(invoice.customer.email, invoice.number);
+  } else if (method === "PORTAL") {
+    result = createPortalJob(invoice.customer.portalAccount ?? "unknown", invoice.number);
+  } else if (method === "API") {
+    result = submitToClearinghouse(invoice.customer.clearinghouseId ?? "unknown", invoice.number);
+  } else {
+    throw new Error(`Unsupported transmission method: ${method}`);
+  }
+
+  attachDocument(method, result.externalJobId ?? invoice.id, pdf);
+
+  await prisma.$transaction(async (tx) => {
+    await tx.transmission.create({
+      data: {
+        invoiceId,
+        method,
+        status: result.status,
+        externalJobId: result.externalJobId ?? null,
+        detail: result.detail,
+      },
+    });
+    // Invoice-level delivery semantics remain OPEN-TX-001. Preserve the
+    // existing aggregate status until that broader state model is approved.
+    await tx.invoice.update({ where: { id: invoiceId }, data: { status: "SENT" } });
+  });
   return getInvoice(invoiceId);
 }
 
