@@ -1,7 +1,7 @@
 # Meridian Integrity and Hardening Report
 
-**Status:** DRAFT — issue register and implementation plan  
-**Implementation status:** No application fixes have been recorded in this report yet  
+**Status:** DELIVERY REPORT — implemented controls, verification evidence, and prioritized remaining work  
+**Implementation status:** Mock-verifiable P0 integrity fixes implemented; 23/23 automated checks pass; manual after-fix acceptance pending  
 **Product authority:** [`PRODUCT_CONTRACT.md`](./PRODUCT_CONTRACT.md)  
 **Source brief:** [`README.md`](./README.md)
 
@@ -14,23 +14,32 @@ The README requests:
 3. System improvements that are inappropriate or impossible to implement fully in the mock environment.
 4. Preventive, detective, and recovery controls that remain effective when engineers make mistakes.
 
-This report is the prioritized issue register and eventual implementation record for that deliverable.
+This report is the prioritized issue register, implementation record, verification record, and remaining-work assessment for that deliverable.
 
 No OPEN product decision from `PRODUCT_CONTRACT.md` is resolved merely by appearing here. Proposed fixes that depend on an OPEN decision remain blocked until that decision is approved.
 
 ## 2. Executive summary
 
-The current application demonstrates the intended order-to-cash workflow, but it does not yet provide a trustworthy financial system of record.
+The baseline application demonstrated the intended order-to-cash workflow but did not provide a trustworthy financial system of record.
 
-The three incidents in the README have direct structural causes:
+The three incidents in the README had direct structural causes:
 
-- **Price mismatches:** pricing is implemented repeatedly and different surfaces read different mutable or snapshotted values.
-- **Historical revenue changes:** reports calculate revenue from mutable order-item prices rather than immutable posted invoice facts; posted invoice dates also remain editable.
-- **Invoices believed sent but not received:** transmission state is optimistic, the invoice is marked sent before its document is rendered and attached, and there is no durable retry/reconciliation/alerting workflow.
+- **Price mismatches:** pricing was implemented repeatedly and different surfaces read different mutable or snapshotted values.
+- **Historical revenue changes:** reports calculated revenue from mutable order-item prices rather than immutable posted invoice facts; posted invoice dates also remained editable.
+- **Invoices believed sent but not received:** transmission state was optimistic, and invoices were marked sent before document rendering and attachment; durable retry/reconciliation/alerting remains future work.
 
-The same patterns also expose payment corruption, partial multi-write operations, race conditions, and weak recovery options.
+This change set implements the mock-verifiable P0 controls:
 
-The recommended architecture remains a modular TypeScript monolith backed by Postgres. The expected scale does not justify introducing microservices or a distributed event platform. The system instead needs strong domain boundaries, exact financial arithmetic, transactional commands, immutable posted facts, a durable transmission outbox/worker, reconciliation, and auditability.
+- Finalized order and invoice immutability
+- Stable revenue from finalized invoice facts
+- Lifecycle-aware order/draft pricing consistency
+- Atomic, conserved payment application
+- Finalized-only, render-first transmission
+- Isolated automated regression coverage for the reported incidents and related invariants
+
+The system is materially safer, but the report does not claim a complete production guarantee. Exact financial arithmetic, closed-period enforcement, durable delivery workers/retries/reconciliation, audit/access controls, versioned migrations, and production Postgres verification remain prioritized work.
+
+The recommended architecture remains a modular TypeScript monolith backed by Postgres. The expected scale does not justify microservices or a distributed event platform; it justifies strong domain boundaries, exact arithmetic, transactional commands, immutable posted facts, a durable transmission outbox/worker, reconciliation, and auditability.
 
 ## 3. Prioritization method
 
@@ -146,7 +155,7 @@ Current verification: 23 automated P0 tests passing, no active fail-first regres
 **Requirements:** REV-001, REV-DER-001  
 **Evidence:** `src/controllers/reportController.ts:27-42`
 
-#### Current behavior
+#### Baseline behavior
 
 Invoices are selected by `issueDate`, but reported revenue is calculated from the associated order's current stored `OrderItem.unitPrice × quantity`.
 
@@ -188,7 +197,7 @@ DEC-REV-001 through DEC-REV-003 establish finalized-invoice eligibility, immutab
 **Requirements:** ORD-005, INV-DER-001  
 **Evidence:** `src/controllers/orderController.ts:221-336`
 
-#### Current behavior
+#### Baseline behavior
 
 The UI disables core edits after posting, but `saveOrder` performs no server-side invoice-status check.
 
@@ -222,7 +231,7 @@ The lifecycle invariant is implemented as presentation logic rather than a domai
 **Requirements:** ORD-005, ORD-006, ORD-DER-001  
 **Evidence:** `src/controllers/orderController.ts:279-335`
 
-#### Current behavior
+#### Baseline behavior
 
 A comment-only request creates the comment and then unconditionally rerates every order item.
 
@@ -255,7 +264,7 @@ Commenting and financial saving share one command with unconditional side effect
 **Requirements:** INV-004, INV-005, INV-DER-001, INV-DER-002  
 **Evidence:** `src/controllers/invoiceController.ts:202-266`
 
-#### Current behavior
+#### Baseline behavior
 
 `postInvoice` does not require `DRAFT`. Every invocation recalculates lines from current rates, deletes existing lines, rewrites the total, and sets a new `postedAt`.
 
@@ -289,7 +298,7 @@ Posting is implemented as a repeatable recalculation endpoint rather than a one-
 **Requirements:** INV-005, INV-DER-001, REV-001  
 **Evidence:** `src/controllers/invoiceController.ts:117-129`
 
-#### Current behavior
+#### Baseline behavior
 
 Issue and due dates can be updated in every invoice status.
 
@@ -322,7 +331,7 @@ Date editing has no lifecycle guard, and there is no period-close enforcement.
 **Requirements:** PRC-001–005, AC-PRICE-001  
 **Evidence:** `src/controllers/orderController.ts`, `src/controllers/invoiceController.ts`, `prisma/seed.ts`
 
-#### Current behavior
+#### Baseline behavior
 
 Tiering, floors/ceilings, blended pricing, and combos are independently implemented across reads, saves, invoice generation, draft sync, posting, and seeding. Surfaces also read a mix of current rates, stored order prices, and invoice snapshots.
 
@@ -357,7 +366,7 @@ No authoritative pricing calculation or explicit mutable-versus-finalized source
 **Requirements:** PAY-003, PAY-DER-001  
 **Evidence:** `src/controllers/paymentController.ts:42-68`
 
-#### Current behavior
+#### Baseline behavior
 
 The backend accepts applications without checking the payment's remaining unapplied amount.
 
@@ -386,7 +395,7 @@ Meridian can allocate more money than it recorded as received, producing negativ
 **Requirements:** PC-003–005, PAY-DER-001  
 **Evidence:** `src/controllers/paymentController.ts:42-68`
 
-#### Current behavior
+#### Baseline behavior
 
 Applications are processed sequentially. Each row is created before its invoice is read and updated. Concurrent requests can read the same `amountPaid` and overwrite one another.
 
@@ -419,7 +428,7 @@ Applications are processed sequentially. Each row is created before its invoice 
 **Requirements:** PC-003–005, ORD-005  
 **Evidence:** `src/controllers/orderController.ts:273-277`
 
-#### Current behavior
+#### Baseline behavior
 
 `saveOrder(orderId, { items })` updates each supplied item by item ID alone and does not verify that the item belongs to `orderId`.
 
@@ -449,7 +458,7 @@ A malformed or malicious request for one order can alter quantities on another o
 **Requirements:** TX-DER-002  
 **Evidence:** `src/controllers/invoiceController.ts:269-309`
 
-#### Current behavior
+#### Baseline behavior
 
 `sendInvoice` performs no lifecycle check. The UI also exposes Send for draft invoices.
 
@@ -472,7 +481,7 @@ A customer can receive an invoice whose total and lines are still expected to ch
 **Requirements:** TX-002, TX-DER-001  
 **Evidence:** `src/controllers/invoiceController.ts:275-307`
 
-#### Current behavior
+#### Baseline behavior
 
 The external stub runs, a transmission is inserted, and the invoice becomes `SENT` before PDF generation and attachment.
 
@@ -498,7 +507,7 @@ The system can claim success when no usable invoice document was attached.
 **Requirements:** TX-003, PC-004, PC-005  
 **Evidence:** `src/services/transmission.ts`, `src/controllers/invoiceController.ts:312-326`
 
-#### Current behavior
+#### Baseline behavior
 
 - Email and API stubs return immediate success.
 - Portal progress advances only when manually refreshed.
@@ -539,7 +548,7 @@ The mock can implement the state model and failure-aware service boundary, but c
 **Requirements:** PC-003–005  
 **Evidence:** `src/controllers/orderController.ts`, `src/controllers/invoiceController.ts`, `src/controllers/paymentController.ts`
 
-#### Current behavior
+#### Baseline behavior
 
 Order creation/save, invoice generation/draft rebuild/posting, payment application, and transmission bookkeeping perform multiple dependent writes without one atomic boundary.
 
@@ -1371,38 +1380,50 @@ Remaining limitations:
 
 ## 13. Verification record
 
-Current baseline:
+### Automated verification
 
-- Server TypeScript typecheck passes: `npm run typecheck`.
-- Test TypeScript typecheck passes: `npm run test:typecheck`.
-- The isolated Vitest integration harness uses a disposable `prisma/test.db`.
-- Targeted order-integrity regression result: 3 passed.
-- Targeted invoice-integrity regression result: 3 passed.
-- Targeted revenue regression result: 4 passed.
-- Targeted payment-integrity regression result: 8 passed.
-- Targeted transmission-integrity regression result: 4 passed.
-- Targeted pricing-integrity regression result: 3 passed.
-- Full P0 integration result after this slice: 23 passed, 0 failed.
-- Client TypeScript typecheck passed before implementation and was not affected by this server-only slice.
+- `npm test` — PASS: 23 tests passed, 0 failed
+- `npm run typecheck` — PASS
+- `npm run test:typecheck` — PASS
+- `npm run build --prefix client` — PASS: production client bundle generated
+- `npx prisma validate` — PASS: schema valid; Prisma 7 configuration deprecation warning remains
+- Isolated integration database — PASS: disposable `prisma/test.db`, recreated and removed by the harness
 
-Final verification should record:
+Coverage by integrity area:
 
-- Unit/integration/end-to-end test commands and results
-- Typechecks/build results
-- Migration validation
-- Manual incident reproductions
-- Reconciliation results against seeded and migrated data
+- Order mutation/comment integrity: 3 passing scenarios
+- Invoice posting/date immutability: 3 passing scenarios
+- Revenue stability and authority: 4 passing scenarios
+- Pricing lifecycle consistency: 3 passing scenarios
+- Payment conservation/atomicity: 8 passing scenarios
+- Transmission preconditions/failure ordering: 4 passing scenarios
+
+### Manual verification
+
+- Before-fix FIN-001 reproduction: user-confirmed
+- After-fix acceptance pass: **PENDING**
+- Evidence screenshots/response files: **PENDING**
+
+Manual acceptance is not marked complete merely because integration tests pass. The repeatable procedures remain in `MANUAL_ACCEPTANCE.md`.
+
+### Production-only verification not completed in the mock
+
+- Controlled Postgres row-lock/serialization tests
+- Provider delivery, bounce, webhook, retry, and reconciliation tests
+- Existing production-data migration/backfill reconciliation
+- Alert routing and operator recovery exercises
 
 ## 14. PR delivery checklist
 
-- [ ] Blocking product decisions are documented and approved.
-- [ ] Every code change references issue and requirement IDs.
-- [ ] P0 regressions are encoded as automated tests.
-- [ ] Implemented fixes are summarized in §12.
-- [ ] Remaining items retain evidence and priority.
-- [ ] Production/mock limitations are explicit.
-- [ ] Preventive, detective, and recovery controls are addressed.
-- [ ] Typechecks, tests, and builds pass.
-- [ ] Migration and existing-data considerations are documented.
-- [ ] PR description links this report and summarizes reviewer focus.
+- [x] Blocking product decisions for implemented behavior are documented and approved.
+- [x] Code changes are traceable to issue and requirement IDs through §12 and automated tests.
+- [x] Mock-verifiable P0 regressions are encoded as automated tests.
+- [x] Implemented fixes are summarized in §12.
+- [x] Remaining items retain evidence and priority.
+- [x] Production/mock limitations are explicit.
+- [x] Preventive, detective, and recovery controls are addressed.
+- [x] Typechecks, tests, schema validation, and client build pass.
+- [x] Migration and existing-data considerations are documented as remaining work.
+- [ ] Manual after-fix acceptance is complete and linked.
+- [ ] PR description links this final report and manual evidence.
 
