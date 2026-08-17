@@ -468,7 +468,7 @@ Premises:
 - PAY-001: received cash is recorded before application.
 - PAY-003: unapplied cash is the difference between received and applied amounts.
 
-A negative difference would not be “unapplied cash” under the documented model. Whether overpayments are supported as credits is OPEN, but a payment cannot allocate cash that was not recorded as received.
+A negative difference would not be “unapplied cash” under the documented model. DEC-PAY-001 permits received cash to exceed current invoice balances but requires that excess to remain unapplied; a payment cannot allocate cash that was not recorded as received.
 
 ### 5.7 Transmission document completeness
 
@@ -692,8 +692,9 @@ These decisions resolve OPEN-ST-001 and OPEN-ST-002.
 ### 9.4 Required unresolved decisions
 
 - **OPEN-ST-003:** What canonical record feeds a posted order display after its customer rate changes?
-- **OPEN-ST-004:** Is `amountPaid` authoritative, derived from applications, or a transactionally maintained cache?
 - **OPEN-ST-005:** Should invoice finalization, delivery, and payment be represented as independent state dimensions rather than one status string?
+
+DEC-PAY-003 resolves OPEN-ST-004 by defining `Invoice.amountPaid` as a transactionally maintained cache subject to reconciliation with application totals.
 
 ## 10. Baseline observed behavior, deviations, and remediation status
 
@@ -857,6 +858,8 @@ Classification:
 - Exceeding the payment amount violates PAY-DER-001.
 - Other behaviors require explicit product decisions or additional derived-invariant review.
 
+Remediation status: **RESOLVED** for application validation and atomicity under DEC-PAY-001 through DEC-PAY-003. Retry idempotency and reversal workflows remain OPEN.
+
 ### 10.13 Multi-write financial operations are not atomic
 
 **OBS-CTL-001 — OBSERVED**
@@ -870,6 +873,8 @@ Evidence:
 - `src/controllers/paymentController.ts`
 
 Classification: Integrity-control gap. Exact technical remediation is an engineering decision.
+
+Remediation status: **PARTIAL** — invoice posting and payment application now have encompassing transactions; other listed commands remain pending.
 
 ### 10.14 Monetary values use floating-point storage
 
@@ -1125,21 +1130,33 @@ What maximum invoice line count or document size must PDF rendering and transmis
 
 Status: OPEN.
 
-### OPEN-PAY-001 — Overpayments and customer credits
+### DEC-PAY-001 — Received cash and unapplied balance
 
-Question:
+A received payment may exceed the customer's currently open invoice balances. Cash that is not validly applied remains unapplied on the payment; it MUST NOT be forced onto an invoice or make unapplied cash negative.
 
-May received cash exceed currently open invoice balances, and if so, how is the resulting customer credit represented?
+Status: APPROVED. Resolves OPEN-PAY-001 for the current model. A separate transferable credit-document model remains out of scope.
 
-Status: OPEN.
+### DEC-PAY-002 — Application eligibility and limits
 
-### OPEN-PAY-002 — Eligible invoice states
+Each payment application MUST:
 
-Question:
+- Be a finite positive amount
+- Target an invoice belonging to the payment's customer
+- Target a finalized invoice, currently evidenced by `postedAt != null`
+- Not exceed that invoice's outstanding balance, including the aggregate of other applications in the same request
+- Not cause aggregate applications for the payment to exceed received cash
 
-May cash be applied to draft, posted-but-unsent, sent, overdue, or already paid invoices?
+Zero and negative applications are rejected. Reversals require a future explicit correction workflow rather than negative applications.
 
-Status: OPEN.
+Status: APPROVED. Resolves OPEN-PAY-002 and the application-range portion of OPEN-API-001.
+
+### DEC-PAY-003 — Atomic batches and paid-amount cache
+
+A payment-application request is one atomic command. Every application is validated before any application or invoice update is committed; if any application is invalid, the entire batch is rejected without financial effect.
+
+`Invoice.amountPaid` is a transactionally maintained cache and MUST equal the sum of payment applications for that invoice. Application creation and cache updates commit in the same transaction. Mismatches are integrity incidents requiring reconciliation.
+
+Status: APPROVED. Resolves the proposed batch behavior and OPEN-ST-004.
 
 ### OPEN-PAY-003 — Reversals and corrections
 
@@ -1204,9 +1221,9 @@ Whether `notes` are a “core field” after posting is not separately defined, 
 
 | Invoice condition | Update financial/date fields | Post | Transmit | Apply payment |
 | --- | --- | --- | --- | --- |
-| DRAFT | Source-order propagation and allowed draft date updates | Allowed | Prohibited | OPEN |
-| POSTED | Prohibited | Must not change financial facts | Allowed | OPEN |
-| Later finalized state | Prohibited | Must not change financial facts | Resend semantics OPEN | OPEN |
+| DRAFT | Source-order propagation and allowed draft date updates | Allowed | Prohibited | Prohibited |
+| POSTED | Prohibited | Must not change financial facts | Allowed | Allowed under DEC-PAY-002 |
+| Later finalized state | Prohibited | Must not change financial facts | Resend semantics OPEN | Allowed when balance remains under DEC-PAY-002 |
 
 Provenance: INV-003 through INV-006 and TX-DER-002.
 
@@ -1214,11 +1231,14 @@ Provenance: INV-003 through INV-006 and TX-DER-002.
 
 | Condition | Required outcome |
 | --- | --- |
-| Application amount is zero | No financial effect; whether request is rejected or ignored is OPEN |
-| Application amount is negative | OPEN, but no documented negative/reversal model exists |
+| Application amount is zero | Reject the entire batch |
+| Application amount is negative or non-finite | Reject the entire batch |
 | Total applications exceed received payment | Reject; violates PAY-DER-001 |
 | Payment or invoice does not exist | Reject with no partial financial effect |
-| A later application in a batch is invalid | Entire-batch behavior is PROPOSED as atomic; not explicitly specified |
+| Payment and invoice customers differ | Reject the entire batch |
+| Invoice is not finalized | Reject the entire batch |
+| Applications exceed invoice outstanding balance | Reject the entire batch |
+| A later application in a batch is invalid | Reject the entire batch atomically |
 | Retry repeats an already successful application | Idempotency behavior is OPEN; duplicate financial effect would require explicit authorization |
 
 ## 13. Acceptance scenarios
@@ -1351,11 +1371,13 @@ Given a payment with amount `P` and prior applications totaling `A`:
 Expected:
 
 - The operation does not create applications whose total exceeds `P`.
-- **PROPOSED:** No partial applications or invoice updates remain from a rejected batch.
+- No partial applications or invoice updates remain from a rejected batch.
+- Every accepted application satisfies DEC-PAY-002.
+- `Invoice.amountPaid` remains equal to the sum of applications.
 
 Provenance: PAY-003 and PAY-DER-001.
 
-Payment conservation is DERIVED. Entire-batch atomic rejection is a PROPOSED control pending approval; the README does not define batch-failure semantics.
+Payment conservation is DERIVED. DEC-PAY-001 through DEC-PAY-003 approve application eligibility, atomic batches, and the paid-amount cache policy.
 
 ## 14. Current reproducibility catalog
 
@@ -1587,6 +1609,9 @@ Approved decisions:
 - **DEC-REV-001:** Finalized invoices are revenue-eligible; DRAFT invoices are excluded.
 - **DEC-REV-002:** Revenue reports read immutable `Invoice.total`, which must equal immutable invoice-line sum.
 - **DEC-REV-003:** Immutable invoice `issueDate` determines the revenue period.
+- **DEC-PAY-001:** Excess received cash remains unapplied and cannot be forced onto invoices.
+- **DEC-PAY-002:** Applications must be positive, same-customer, finalized-invoice, and within payment and invoice balances.
+- **DEC-PAY-003:** Application batches are atomic and maintain `amountPaid = sum(applications)`.
 
 All other OPEN and PROPOSED items remain unapproved.
 

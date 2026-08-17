@@ -63,69 +63,79 @@ An issue is P2 when it primarily affects maintainability, performance, usability
 
 ## 4. Prioritized issue register
 
+### Status legend
+
+- **DONE** — implementation and automated regression verification are complete
+- **PARTIAL** — a meaningful subset is complete; remaining scope is documented
+- **TEST READY** — a verified fail-first regression exists; implementation is pending
+- **BLOCKED** — a product decision or production-only dependency is required
+- **NOT STARTED** — identified and prioritized, but not yet implemented
+
+Current verification: 16 automated P0 tests passing, 3 known fail-first regressions, and manual after-fix acceptance pending.
+
 ### P0 summary
 
-| ID | Finding | Classification | Primary impact |
-| --- | --- | --- | --- |
-| FIN-001 | Reports calculate revenue from mutable order items | Confirmed violation | Closed-period revenue changes |
-| FIN-002 | Posted orders remain editable through the server | Confirmed violation | Finalized pricing and customer data can change |
-| FIN-003 | Adding a permitted comment rerates a posted order | Confirmed violation | Harmless user action changes historical revenue |
-| FIN-004 | Posted invoices can be posted repeatedly and rewritten | Confirmed violation | Final customer document is not immutable |
-| FIN-005 | Posted invoice dates remain editable | Confirmed violation | Revenue can move between accounting periods |
-| PRC-001 | Pricing has multiple implementations and conflicting sources | Integrity risk | Order table/detail/invoice mismatches |
-| PAY-001 | Payment applications can exceed received cash | Confirmed violation | System creates money that was never received |
-| PAY-002 | Payment application is non-atomic and concurrency-unsafe | Integrity risk | Applications and invoice balances diverge |
-| ORD-001 | Order item IDs are not scoped to the order being updated | Integrity risk | One order request can mutate another order's item |
-| TX-001 | Draft invoices can be transmitted | Confirmed violation | Mutable, unfinalized invoice reaches customer |
-| TX-002 | Invoice is marked sent before PDF render/attachment succeeds | Confirmed violation | False transmission success |
-| TX-003 | Delivery has no durable failure, retry, or reconciliation workflow | Operational gap | Missing invoices remain unknown until overdue |
-| CTL-001 | Financial workflows lack encompassing transactions | Integrity risk | Crashes/errors leave partial state |
+| ID | Status | Finding | Classification | Primary impact |
+| --- | --- | --- | --- | --- |
+| FIN-001 | DONE | Reports calculate revenue from mutable order items | Confirmed violation | Closed-period revenue changes |
+| FIN-002 | DONE | Posted orders remain editable through the server | Confirmed violation | Finalized pricing and customer data can change |
+| FIN-003 | DONE | Adding a permitted comment rerates a posted order | Confirmed violation | Harmless user action changes historical revenue |
+| FIN-004 | DONE | Posted invoices can be posted repeatedly and rewritten | Confirmed violation | Final customer document is not immutable |
+| FIN-005 | DONE | Posted invoice dates remain editable | Confirmed violation | Revenue can move between accounting periods |
+| PRC-001 | TEST READY | Pricing has multiple implementations and conflicting sources | Integrity risk | Order table/detail/invoice mismatches |
+| PAY-001 | DONE | Payment applications can exceed received cash | Confirmed violation | System creates money that was never received |
+| PAY-002 | PARTIAL | Payment application is non-atomic and concurrency-unsafe | Integrity risk | Mock transaction/concurrency checks pass; Postgres verification remains |
+| ORD-001 | DONE | Order item IDs are not scoped to the order being updated | Integrity risk | One order request can mutate another order's item |
+| TX-001 | TEST READY | Draft invoices can be transmitted | Confirmed violation | Mutable, unfinalized invoice reaches customer |
+| TX-002 | TEST READY | Invoice is marked sent before PDF render/attachment succeeds | Confirmed violation | False transmission success |
+| TX-003 | BLOCKED | Delivery has no durable failure, retry, or reconciliation workflow | Operational gap | Missing invoices remain unknown until overdue |
+| CTL-001 | PARTIAL | Financial workflows lack encompassing transactions | Integrity risk | Crashes/errors leave partial state |
 
 ### P1 summary
 
-| ID | Finding | Classification | Primary impact |
-| --- | --- | --- | --- |
-| MONEY-001 | Monetary values use binary floating point and no approved rounding policy | Product gap / risk | Non-deterministic or irreconcilable amounts |
-| RPT-001 | Revenue eligibility was undefined and reports included drafts | Approved / implemented | Reports now include finalized invoices only |
-| RPT-002 | Report date-boundary and timezone semantics are undefined | Product gap / risk | Invoices may appear in the wrong range or period |
-| CLOSE-001 | No closed-period representation or enforcement exists | Product gap | Backdating remains preventable only by user discipline |
-| PRC-002 | Rate edits do not synchronize stored draft invoices | Product gap / risk | Draft display may be stale relative to current pricing |
-| PRC-003 | Rate/tier/combo inputs are not validated | Integrity risk | Negative, malformed, or excessive pricing rules |
-| PRC-004 | Order-list response mixes a live total with stale stored line amounts | Integrity risk | API response can disagree with itself |
-| RATE-001 | Rates are mutable singletons rather than versioned agreements | Architecture gap | Cannot reconstruct why a historical price was used |
-| PAY-003 | Invoice `amountPaid` duplicates application totals without reconciliation | Integrity risk | Cached paid amount drifts from payment evidence |
-| PAY-004 | Customer ownership, invoice balance, and invoice eligibility are unchecked | Product gap / risk | Cross-customer or invalid applications |
-| PAY-005 | Payment receipt accepts zero or negative amounts | Integrity risk / product gap | Cash ledger can be reduced or polluted |
-| STATE-001 | One invoice status conflates finalization, delivery, and payment | Product-model gap | Material states cannot be represented accurately |
-| TX-004 | Missing portal/clearinghouse configuration falls back to `"unknown"` | Integrity risk | Invalid destination is treated as a valid submission |
-| TX-005 | PDF renderer is fixed-size and not a durable document artifact | Integrity/operational risk | Large invoices fail; sent document cannot be proven |
-| INV-001 | Duplicate invoice generation is unhandled after rerating writes | Integrity risk | Retry can mutate order pricing and then fail opaquely |
-| ID-001 | Order and invoice identifiers use `count + 1` | Integrity risk | Concurrency collisions and possible reuse |
-| API-001 | Write endpoints lack schema/range validation and typed errors | Integrity risk | Invalid data reaches financial workflows |
-| IDEMP-001 | Financial commands have no idempotency contract | Integrity risk | Retries/double-clicks duplicate effects |
-| AUTH-001 | API has no authentication, authorization, or trusted actor identity | Product/security gap | Any reachable client can perform financial actions |
-| AUDIT-001 | Financial changes lack actor, reason, and immutable audit history | Operational gap | Cannot attribute, investigate, or safely correct changes |
-| RECON-001 | No automated financial or delivery reconciliation exists | Operational gap | Corruption remains undetected |
-| TEST-001 | No automated test suite protects financial invariants | Engineering/control gap | Regressions depend on code review alone |
-| DB-001 | Statuses and financial ranges lack database constraints | Integrity risk | Application mistakes persist invalid state |
-| MIG-001 | Schema uses `db push` rather than versioned migrations | Engineering/operational gap | Production changes are not controlled or reversible |
+| ID | Status | Finding | Classification | Primary impact |
+| --- | --- | --- | --- | --- |
+| MONEY-001 | BLOCKED | Monetary values use binary floating point and no approved rounding policy | Product gap / risk | Non-deterministic or irreconcilable amounts |
+| RPT-001 | DONE | Revenue eligibility was undefined and reports included drafts | Product gap | Reports now include finalized invoices only |
+| RPT-002 | BLOCKED | Report date-boundary and timezone semantics are undefined | Product gap / risk | Invoices may appear in the wrong range or period |
+| CLOSE-001 | BLOCKED | No closed-period representation or enforcement exists | Product gap | Backdating remains preventable only by user discipline |
+| PRC-002 | BLOCKED | Rate edits do not synchronize stored draft invoices | Product gap / risk | Draft display may be stale relative to current pricing |
+| PRC-003 | BLOCKED | Rate/tier/combo inputs are not validated | Integrity risk | Negative, malformed, or excessive pricing rules |
+| PRC-004 | TEST READY | Order-list response mixes a live total with stale stored line amounts | Integrity risk | API response can disagree with itself |
+| RATE-001 | BLOCKED | Rates are mutable singletons rather than versioned agreements | Architecture gap | Cannot reconstruct why a historical price was used |
+| PAY-003 | PARTIAL | Invoice `amountPaid` duplicates application totals without reconciliation | Integrity risk | Command-level invariant enforced; background reconciliation remains |
+| PAY-004 | DONE | Customer ownership, invoice balance, and invoice eligibility are unchecked | Product gap / risk | Cross-customer or invalid applications |
+| PAY-005 | BLOCKED | Payment receipt accepts zero or negative amounts | Integrity risk / product gap | Cash ledger can be reduced or polluted |
+| STATE-001 | BLOCKED | One invoice status conflates finalization, delivery, and payment | Product-model gap | Material states cannot be represented accurately |
+| TX-004 | NOT STARTED | Missing portal/clearinghouse configuration falls back to `"unknown"` | Integrity risk | Invalid destination is treated as a valid submission |
+| TX-005 | NOT STARTED | PDF renderer is fixed-size and not a durable document artifact | Integrity/operational risk | Large invoices fail; sent document cannot be proven |
+| INV-001 | NOT STARTED | Duplicate invoice generation is unhandled after rerating writes | Integrity risk | Retry can mutate order pricing and then fail opaquely |
+| ID-001 | BLOCKED | Order and invoice identifiers use `count + 1` | Integrity risk | Concurrency collisions and possible reuse |
+| API-001 | BLOCKED | Write endpoints lack schema/range validation and typed errors | Integrity risk | Invalid data reaches financial workflows |
+| IDEMP-001 | PARTIAL | Financial commands have no idempotency contract | Integrity risk | Retries/double-clicks duplicate effects |
+| AUTH-001 | BLOCKED | API has no authentication, authorization, or trusted actor identity | Product/security gap | Any reachable client can perform financial actions |
+| AUDIT-001 | BLOCKED | Financial changes lack actor, reason, and immutable audit history | Operational gap | Cannot attribute, investigate, or safely correct changes |
+| RECON-001 | NOT STARTED | No automated financial or delivery reconciliation exists | Operational gap | Corruption remains undetected |
+| TEST-001 | PARTIAL | No automated test suite protects financial invariants | Engineering/control gap | Regressions depend on code review alone |
+| DB-001 | BLOCKED | Statuses and financial ranges lack database constraints | Integrity risk | Application mistakes persist invalid state |
+| MIG-001 | NOT STARTED | Schema uses `db push` rather than versioned migrations | Engineering/operational gap | Production changes are not controlled or reversible |
 
 ### P2 summary
 
-| ID | Finding | Classification | Primary impact |
-| --- | --- | --- | --- |
-| SCALE-001 | Orders and invoices are returned without pagination | Engineering improvement | Memory/latency degradation at stated scale |
-| SCALE-002 | Order lists load all combos and price every order in application code | Engineering improvement | Read amplification and repeated computation |
-| SCALE-003 | Payment list is silently capped at 100 without pagination | Confirmed UI/data limitation | Cash summary omits older payments |
-| PRC-005 | Schema tier documentation says `minQty` while the API/code use `upTo` | Documentation defect | Engineers can configure tiers incorrectly |
-| PRC-006 | Duplicate product lines can bypass intended volume-tier aggregation | Product gap | Split lines may undercharge |
-| UI-001 | No create-order UI exists despite documented API capability | Product surface gap | Workflow cannot be completed entirely in UI |
-| UI-002 | Loading, keyboard, modal, and narrow-screen behavior is incomplete | Product quality gap | Accessibility and usability limitations |
-| OPS-001 | Logging is unstructured and no metrics/traces are defined | Operational gap | Slow incident diagnosis |
-| OPS-002 | No health/readiness endpoint or request correlation exists | Operational gap | Automation and incident tracing are weak |
-| OPS-003 | Destructive reset/seed commands have no environment guard | Engineering risk | Operator error could wipe a misconfigured database |
-| DEPLOY-001 | No production build/deployment/runtime definition exists | Engineering improvement | Production operation is unspecified |
-| DOC-001 | Client package name still reflects an older finance-planning project | Repository hygiene | Confusing ownership and artifacts |
+| ID | Status | Finding | Classification | Primary impact |
+| --- | --- | --- | --- | --- |
+| SCALE-001 | NOT STARTED | Orders and invoices are returned without pagination | Engineering improvement | Memory/latency degradation at stated scale |
+| SCALE-002 | NOT STARTED | Order lists load all combos and price every order in application code | Engineering improvement | Read amplification and repeated computation |
+| SCALE-003 | NOT STARTED | Payment list is silently capped at 100 without pagination | Confirmed UI/data limitation | Cash summary omits older payments |
+| PRC-005 | NOT STARTED | Schema tier documentation says `minQty` while the API/code use `upTo` | Documentation defect | Engineers can configure tiers incorrectly |
+| PRC-006 | BLOCKED | Duplicate product lines can bypass intended volume-tier aggregation | Product gap | Split lines may undercharge |
+| UI-001 | NOT STARTED | No create-order UI exists despite documented API capability | Product surface gap | Workflow cannot be completed entirely in UI |
+| UI-002 | NOT STARTED | Loading, keyboard, modal, and narrow-screen behavior is incomplete | Product quality gap | Accessibility and usability limitations |
+| OPS-001 | NOT STARTED | Logging is unstructured and no metrics/traces are defined | Operational gap | Slow incident diagnosis |
+| OPS-002 | NOT STARTED | No health/readiness endpoint or request correlation exists | Operational gap | Automation and incident tracing are weak |
+| OPS-003 | NOT STARTED | Destructive reset/seed commands have no environment guard | Engineering risk | Operator error could wipe a misconfigured database |
+| DEPLOY-001 | NOT STARTED | No production build/deployment/runtime definition exists | Engineering improvement | Production operation is unspecified |
+| DOC-001 | NOT STARTED | Client package name still reflects an older finance-planning project | Repository hygiene | Confusing ownership and artifacts |
 
 ## 5. Detailed P0 findings
 
@@ -1089,7 +1099,7 @@ This sequence is based on customer/financial impact, not estimated duration.
 - Money precision and rounding
 - Posted-order display after rate changes
 - Rate-change effect on drafts
-- Payment ownership/balance/eligibility
+- [x] Payment ownership/balance/eligibility (DEC-PAY-001 through DEC-PAY-003)
 - Delivery-state definitions
 
 ### Phase 1 — Establish regression harness
@@ -1109,11 +1119,13 @@ This sequence is based on customer/financial impact, not estimated duration.
 
 ### Phase 3 — Protect cash application
 
-- Payment conservation
-- Approved ownership/balance/state validation
-- Atomic application batches
-- Concurrency-safe updates
-- `amountPaid` reconciliation
+- [x] Payment conservation
+- [x] Approved ownership/balance/state validation
+- [x] Atomic application batches
+- [x] Serializable transaction and atomic cache updates
+- [x] Command-level `amountPaid` reconciliation
+- [ ] Controlled Postgres concurrency verification
+- [ ] Background `amountPaid` reconciliation job
 
 ### Phase 4 — Centralize pricing
 
@@ -1254,6 +1266,43 @@ Remaining limitations:
 - Production reconciliation and alerting for total/line mismatches remain RECON-001.
 - Manual after-fix acceptance remains to be recorded.
 
+### Transactional payment application
+
+**Status:** Implemented in the mock; automated verification complete, Postgres concurrency and manual after-fix verification pending  
+**Issues:** PAY-001, PAY-002, PAY-003, PAY-004, CTL-001 payment subset  
+**Requirements:** PAY-DER-001, DEC-PAY-001, DEC-PAY-002, DEC-PAY-003  
+**Files:** `src/controllers/paymentController.ts`, `tests/p0-integrity.test.ts`, `PRODUCT_CONTRACT.md`
+
+Changes:
+
+- Rejects non-positive and non-finite application amounts before writes.
+- Validates payment cash, customer ownership, finalized invoice eligibility, and invoice balance.
+- Aggregates repeated invoice entries within a batch before balance validation.
+- Validates `Invoice.amountPaid` against existing application evidence.
+- Commits application rows and atomic paid-amount increments in one serializable transaction.
+- Uses payment/invoice no-op updates to establish write conflicts for concurrent commands.
+- Rejects an entire batch when any application is invalid.
+
+Tests:
+
+- Overapplication of unapplied cash
+- Zero and negative amounts
+- Cross-customer application
+- Draft-invoice application
+- Invoice-balance overapplication
+- Atomic rollback when a later batch item is invalid
+- Accepted cash and paid-amount reconciliation
+- Concurrent SQLite smoke test proving one valid aggregate outcome
+
+Remaining limitations:
+
+- Controlled concurrency verification against production-like Postgres is still required.
+- Retry idempotency remains OPEN and requires a request/command identity contract.
+- Background reconciliation and alerting remain RECON-001.
+- Reversal/reapplication remains OPEN-PAY-003.
+- Exact decimal arithmetic remains OPEN-MONEY-001.
+- Manual after-fix acceptance remains to be recorded.
+
 ## 13. Verification record
 
 Current baseline:
@@ -1264,7 +1313,8 @@ Current baseline:
 - Targeted order-integrity regression result: 3 passed.
 - Targeted invoice-integrity regression result: 3 passed.
 - Targeted revenue regression result: 4 passed.
-- Full fail-first P0 result after this slice: 8 passed, 4 expected failures remain.
+- Targeted payment-integrity regression result: 8 passed.
+- Full fail-first P0 result after this slice: 16 passed, 3 expected failures remain.
 - Client TypeScript typecheck passed before implementation and was not affected by this server-only slice.
 
 Final verification should record:

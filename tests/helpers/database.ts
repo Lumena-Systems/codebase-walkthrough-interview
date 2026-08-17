@@ -59,6 +59,28 @@ export async function invoiceFinancialSnapshot(invoiceId: string) {
   });
 }
 
+export async function paymentFinancialSnapshot(paymentId: string) {
+  return prisma.payment.findUniqueOrThrow({
+    where: { id: paymentId },
+    select: {
+      id: true,
+      amount: true,
+      customerId: true,
+      receivedAt: true,
+      reference: true,
+      applications: {
+        orderBy: { appliedAt: "asc" },
+        select: {
+          id: true,
+          amount: true,
+          appliedAt: true,
+          invoiceId: true,
+        },
+      },
+    },
+  });
+}
+
 export async function captureOutcome(action: () => Promise<unknown>) {
   try {
     await action();

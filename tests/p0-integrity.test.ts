@@ -12,6 +12,7 @@ import {
   captureOutcome,
   invoiceFinancialSnapshot,
   orderFinancialSnapshot,
+  paymentFinancialSnapshot,
   resetDatabase,
 } from "./helpers/database";
 
@@ -199,25 +200,148 @@ describe("P0 financial integrity invariants", () => {
   });
 
   test("PAY-001: applications cannot exceed a payment's unapplied cash", async () => {
-    const paymentBefore = await prisma.payment.findUniqueOrThrow({
-      where: { id: "pay_4" },
-      include: { applications: { orderBy: { appliedAt: "asc" } } },
-    });
+    const paymentBefore = await paymentFinancialSnapshot("pay_4");
     const invoiceBefore = await invoiceFinancialSnapshot("inv_5");
 
     const outcome = await captureOutcome(() =>
       applyPayment("pay_4", [{ invoiceId: "inv_5", amount: 1501 }])
     );
 
-    const paymentAfter = await prisma.payment.findUniqueOrThrow({
-      where: { id: "pay_4" },
-      include: { applications: { orderBy: { appliedAt: "asc" } } },
-    });
+    const paymentAfter = await paymentFinancialSnapshot("pay_4");
     const invoiceAfter = await invoiceFinancialSnapshot("inv_5");
 
     expect.soft(outcome.succeeded).toBe(false);
     expect.soft(paymentAfter).toEqual(paymentBefore);
     expect.soft(invoiceAfter).toEqual(invoiceBefore);
+  });
+
+  test("DEC-PAY-002: zero and negative applications reject without financial effect", async () => {
+    const paymentBefore = await paymentFinancialSnapshot("pay_4");
+    const invoiceBefore = await invoiceFinancialSnapshot("inv_5");
+
+    const zeroOutcome = await captureOutcome(() =>
+      applyPayment("pay_4", [{ invoiceId: "inv_5", amount: 0 }])
+    );
+    const negativeOutcome = await captureOutcome(() =>
+      applyPayment("pay_4", [{ invoiceId: "inv_5", amount: -1 }])
+    );
+
+    expect.soft(zeroOutcome.succeeded).toBe(false);
+    expect.soft(negativeOutcome.succeeded).toBe(false);
+    expect.soft(await paymentFinancialSnapshot("pay_4")).toEqual(paymentBefore);
+    expect.soft(await invoiceFinancialSnapshot("inv_5")).toEqual(invoiceBefore);
+  });
+
+  test("DEC-PAY-002: payment and invoice customers must match", async () => {
+    const paymentBefore = await paymentFinancialSnapshot("pay_4");
+    const invoiceBefore = await invoiceFinancialSnapshot("inv_4");
+
+    const outcome = await captureOutcome(() =>
+      applyPayment("pay_4", [{ invoiceId: "inv_4", amount: 100 }])
+    );
+
+    expect.soft(outcome.succeeded).toBe(false);
+    expect.soft(await paymentFinancialSnapshot("pay_4")).toEqual(paymentBefore);
+    expect.soft(await invoiceFinancialSnapshot("inv_4")).toEqual(invoiceBefore);
+  });
+
+  test("DEC-PAY-002: draft invoices cannot receive payment applications", async () => {
+    const paymentBefore = await paymentFinancialSnapshot("pay_4");
+    const invoiceBefore = await invoiceFinancialSnapshot("inv_7");
+
+    const outcome = await captureOutcome(() =>
+      applyPayment("pay_4", [{ invoiceId: "inv_7", amount: 100 }])
+    );
+
+    expect.soft(outcome.succeeded).toBe(false);
+    expect.soft(await paymentFinancialSnapshot("pay_4")).toEqual(paymentBefore);
+    expect.soft(await invoiceFinancialSnapshot("inv_7")).toEqual(invoiceBefore);
+  });
+
+  test("DEC-PAY-002: applications cannot exceed invoice outstanding balance", async () => {
+    await prisma.payment.create({
+      data: {
+        id: "pay_invoice_balance",
+        customerId: "cust_bluebird",
+        amount: 5000,
+        reference: "Invoice balance test",
+      },
+    });
+    const paymentBefore = await paymentFinancialSnapshot("pay_invoice_balance");
+    const invoiceBefore = await invoiceFinancialSnapshot("inv_5");
+
+    const outcome = await captureOutcome(() =>
+      applyPayment("pay_invoice_balance", [{ invoiceId: "inv_5", amount: 1504 }])
+    );
+
+    expect.soft(outcome.succeeded).toBe(false);
+    expect
+      .soft(await paymentFinancialSnapshot("pay_invoice_balance"))
+      .toEqual(paymentBefore);
+    expect.soft(await invoiceFinancialSnapshot("inv_5")).toEqual(invoiceBefore);
+  });
+
+  test("DEC-PAY-003: one invalid application rolls back the entire batch", async () => {
+    const paymentBefore = await paymentFinancialSnapshot("pay_4");
+    const invoiceBefore = await invoiceFinancialSnapshot("inv_5");
+
+    const outcome = await captureOutcome(() =>
+      applyPayment("pay_4", [
+        { invoiceId: "inv_5", amount: 500 },
+        { invoiceId: "missing_invoice", amount: 100 },
+      ])
+    );
+
+    expect.soft(outcome.succeeded).toBe(false);
+    expect.soft(await paymentFinancialSnapshot("pay_4")).toEqual(paymentBefore);
+    expect.soft(await invoiceFinancialSnapshot("inv_5")).toEqual(invoiceBefore);
+  });
+
+  test("DEC-PAY-003: accepted applications preserve cash and paid-amount reconciliation", async () => {
+    const outcome = await captureOutcome(() =>
+      applyPayment("pay_4", [{ invoiceId: "inv_5", amount: 1500 }])
+    );
+    const payment = await paymentFinancialSnapshot("pay_4");
+    const invoice = await invoiceFinancialSnapshot("inv_5");
+    const invoiceApplications = await prisma.paymentApplication.findMany({
+      where: { invoiceId: "inv_5" },
+    });
+
+    expect.soft(outcome.succeeded).toBe(true);
+    expect
+      .soft(payment.applications.reduce((sum, application) => sum + application.amount, 0))
+      .toBe(payment.amount);
+    expect
+      .soft(invoice.amountPaid)
+      .toBeCloseTo(
+        invoiceApplications.reduce((sum, application) => sum + application.amount, 0),
+        8
+      );
+  });
+
+  test("PAY-002: concurrent batches cannot overapply cash or desynchronize paid amount", async () => {
+    const outcomes = await Promise.allSettled([
+      applyPayment("pay_4", [{ invoiceId: "inv_5", amount: 1000 }]),
+      applyPayment("pay_4", [{ invoiceId: "inv_5", amount: 1000 }]),
+    ]);
+    const payment = await paymentFinancialSnapshot("pay_4");
+    const invoice = await invoiceFinancialSnapshot("inv_5");
+    const invoiceApplications = await prisma.paymentApplication.findMany({
+      where: { invoiceId: "inv_5" },
+    });
+    const paymentApplied = payment.applications.reduce(
+      (sum, application) => sum + application.amount,
+      0
+    );
+    const invoiceApplied = invoiceApplications.reduce(
+      (sum, application) => sum + application.amount,
+      0
+    );
+
+    expect.soft(outcomes.filter(({ status }) => status === "fulfilled")).toHaveLength(1);
+    expect.soft(outcomes.filter(({ status }) => status === "rejected")).toHaveLength(1);
+    expect.soft(paymentApplied).toBeLessThanOrEqual(payment.amount);
+    expect.soft(invoice.amountPaid).toBeCloseTo(invoiceApplied, 8);
   });
 
   test("ORD-001: an order update cannot mutate an item belonging to another order", async () => {
